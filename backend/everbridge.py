@@ -517,8 +517,11 @@ def _build_send_notification_payload(
         "priority": "Priority",
         "categoryId": category_id,
         "message": {
-            "title": title,
-            "textMessage": body,
+            # SMS-clean for every send, not only follow-ups: a dispatch body
+            # pasted from an email carried 9 non-breaking spaces and every
+            # responder's SMS showed "¿" for each (2026-12-07).
+            "title": normalize_sms_text(title),
+            "textMessage": normalize_sms_text(body),
             "contentType": "Text",
             "categoryId": category_id,
             "questionaire": {
