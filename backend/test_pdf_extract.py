@@ -594,6 +594,71 @@ class TestExtractAcroformFields:
 
 
 # ---------------------------------------------------------------------------
+# extract_acroform_fields() — the two rejections a dispatcher now reads
+# ---------------------------------------------------------------------------
+
+def _one_field_pdf(**save_kwargs) -> bytes:
+    """A one-page PDF with a single filled text field, saved with save_kwargs."""
+    import fitz
+    doc = fitz.open()
+    page = doc.new_page()
+    w = fitz.Widget()
+    w.field_name = "last_seen_location"
+    w.field_type = fitz.PDF_WIDGET_TYPE_TEXT
+    w.rect = fitz.Rect(72, 72, 300, 90)
+    w.field_value = "TEST 123 Main St"
+    page.add_widget(w)
+    out = doc.tobytes(**save_kwargs)
+    doc.close()
+    return out
+
+
+class TestExtractRejectionMessages:
+    """The /ocr 400 now shows this ValueError text to the dispatcher.
+
+    2026-12-07: a dispatcher filled the v2 form correctly, then saved it with
+    Print to Adobe PDF, which drops every field. The old text told her to
+    "submit a filled v2 form as a typed PDF", which is what she had done, and
+    the page hid it behind "Please try again" anyway.
+    """
+
+    def test_no_fields_names_print_to_pdf_and_the_jpeg_route(self):
+        import fitz
+        doc = fitz.open()
+        doc.new_page().insert_text((72, 72), "SAR Call-Out Form v2")
+        flat = doc.tobytes()
+        doc.close()
+        with pytest.raises(ValueError) as exc:
+            extract_acroform_fields(flat)
+        msg = str(exc.value)
+        assert "no fillable form fields" in msg
+        assert "Print to PDF" in msg
+        assert "JPEG" in msg
+        assert "typed PDF" not in msg
+
+    def test_open_password_gets_its_own_message(self):
+        import fitz
+        locked = _one_field_pdf(encryption=fitz.PDF_ENCRYPT_AES_256,
+                                owner_pw="owner", user_pw="secret")
+        with pytest.raises(ValueError) as exc:
+            extract_acroform_fields(locked)
+        msg = str(exc.value)
+        assert "password-protected" in msg
+        assert "JPEG" in msg
+        # PyMuPDF's own text when a page of a locked file is read.
+        assert "closed or encrypted" not in msg
+
+    def test_permissions_only_password_still_extracts(self):
+        """A file that opens without a password is not rejected for having one."""
+        import fitz
+        restricted = _one_field_pdf(encryption=fitz.PDF_ENCRYPT_AES_256,
+                                    owner_pw="owner", user_pw="",
+                                    permissions=fitz.PDF_PERM_PRINT)
+        assert extract_acroform_fields(restricted) == {
+            "last_seen_location": "TEST 123 Main St"}
+
+
+# ---------------------------------------------------------------------------
 # _to_iso_date()
 # ---------------------------------------------------------------------------
 

@@ -300,10 +300,17 @@ def extract_acroform_fields(pdf_bytes: bytes) -> dict[str, str]:
     Checkbox values are either _CHECKED ("Yes") or _UNCHECKED ("Off").
     Text values are plain strings (may be empty).
 
-    Raises ValueError if the PDF has no AcroForm fields — caller should
-    return a 400 with guidance to re-send as a filled typed PDF or JPEG photo.
+    Raises ValueError if the PDF needs a password to open or has no AcroForm
+    fields. The caller returns the message as a 400 and the page shows it to
+    the dispatcher, so it must say what to do next.
     """
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    if doc.needs_pass:
+        doc.close()
+        raise ValueError(
+            "This PDF is password-protected. "
+            "Upload a JPEG of the filled form instead."
+        )
     fields: dict[str, str] = {}
     for page in doc:
         for widget in page.widgets():
@@ -314,8 +321,9 @@ def extract_acroform_fields(pdf_bytes: bytes) -> dict[str, str]:
     if not fields:
         raise ValueError(
             "This PDF has no fillable form fields. "
-            "Please submit a filled v2 form as a typed PDF, "
-            "or re-send as a JPEG photo of the completed paper form."
+            "A filled form loses its fields when it is saved with Print to PDF. "
+            "Fill out the blank v2 form, save it without printing, and upload it again, "
+            "or upload a JPEG of the filled form."
         )
 
     logger.info("PDF AcroForm extracted: %d fields", len(fields))
