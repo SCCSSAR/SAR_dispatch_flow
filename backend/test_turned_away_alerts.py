@@ -188,6 +188,64 @@ class TestExtractStatus:
         assert HTML.count("resp.status === 429") == 1, "one 429 branch in the Extract handler"
 
 
+class TestExtractBadRequest:
+    """A 400 from /ocr shows the server's reason instead of "Please try again".
+
+    2026-12-07: a flattened PDF was rejected four times in six minutes. The
+    server's 400 already said why, and the page threw that away and told the
+    dispatcher to try again, which can never work on the same file.
+    """
+
+    BRANCH = "if (resp.status === 400) {"
+
+    def _handler(self) -> str:
+        start = HTML.index("const resp = await fetch(`${BACKEND_URL}/ocr`")
+        return HTML[start:HTML.index("// /ocr now returns JSON", start)]
+
+    def _run_branch(self, bodies: list) -> list:
+        if shutil.which("node") is None:
+            pytest.skip("node not installed: the 400 branch is not exercised")
+        branch = _js_fn(self._handler(), self.BRANCH)
+        script = """
+const bodies = JSON.parse(process.argv[1]);
+(async () => {
+  const out = [];
+  for (const b of bodies) {
+    let shown = null, hidden = false;
+    const showStatus = (type, msg) => { shown = [type, msg]; };
+    const _hideNotifyChecklist = () => { hidden = true; };
+    const resp = { status: 400, json: async () => {
+      if (b === "NOT_JSON") throw new SyntaxError("bad json"); return b; } };
+    const ran = await (async () => { %s return "fell through"; })();
+    out.push([shown, hidden, ran === undefined]);
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+""" % branch
+        res = subprocess.run(["node", "-e", script, json.dumps(bodies)],
+                             capture_output=True, text=True, timeout=30)
+        assert res.returncode == 0, res.stderr
+        return json.loads(res.stdout)
+
+    def test_the_server_reason_is_shown(self):
+        [(shown, hidden, returned)] = self._run_branch(
+            [{"detail": "This PDF has no fillable form fields."}])
+        assert shown == ["error", "Form not read: This PDF has no fillable form fields."]
+        assert hidden, "the notify checklist must hide, as on every other error"
+        assert returned, "the branch must return, not fall through to the generic one"
+
+    def test_no_usable_reason_keeps_the_generic_message(self):
+        generic = ["error", "Unexpected error (HTTP 400). Please try again."]
+        out = self._run_branch(["NOT_JSON", None, {}, {"detail": [{"msg": "x"}]}])
+        assert [shown for shown, _, _ in out] == [generic] * 4
+
+    def test_branch_sits_between_the_limits_and_the_catch_all(self):
+        h = "\n".join(l.split("//")[0] for l in self._handler().splitlines())
+        assert h.count(self.BRANCH) == 1
+        assert (h.index("if (resp.status === 429 || resp.status === 503) {")
+                < h.index(self.BRANCH) < h.index("if (!resp.ok) {"))
+
+
 class TestMapGenericAlert:
     """A dispatcher cannot check CalTopo credentials: they live in Secret
     Manager. The generic map alert now says what the dispatcher CAN do."""

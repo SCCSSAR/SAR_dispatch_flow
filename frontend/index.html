@@ -4059,6 +4059,17 @@
           || "Service temporarily unavailable. Please try again in a few minutes.");
         return;
       }
+      // A 400 is the same answer for the same file every time, so show the
+      // server's reason: retrying a flattened PDF cannot work.
+      if (resp.status === 400) {
+        _hideNotifyChecklist();
+        const body = await resp.json().catch(() => null);
+        const detail = body && typeof body.detail === "string" ? body.detail : "";
+        showStatus("error", detail
+          ? `Form not read: ${detail}`
+          : "Unexpected error (HTTP 400). Please try again.");
+        return;
+      }
       if (!resp.ok) {
         _hideNotifyChecklist();
         showStatus("error", `Unexpected error (HTTP ${resp.status}). Please try again.`);
