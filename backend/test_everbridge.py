@@ -1770,3 +1770,76 @@ class TestDeepLinkBuilders:
     def test_monitor_active_url(self):
         assert monitor_active_url("NOTIF_789") == \
             "https://manager.everbridge.net/histories/report/NOTIF_789"
+
+
+class TestDispatchBodyIsSmsClean:
+    """Every message Everbridge sends goes out SMS-clean, not only follow-ups.
+
+    2026-12-07: a mutual-aid dispatch body pasted from the requesting agency's
+    email carried 9 non-breaking spaces (U+00A0). Everbridge's SMS conversion
+    turned each into "¿" ("Highway¿180", "What: ¿¿ Type 2") on every
+    responder's phone. normalize_sms_text() already mapped U+00A0, but only the
+    follow-up path called it. The fix applies it in the one payload builder the
+    live send, the draft template and the follow-up all share.
+
+    Runs the PRODUCTION builder and normalizer out of everbridge.py (no mirror);
+    only the two env-reading helpers are stubbed.
+    """
+
+    @staticmethod
+    def _ns() -> dict:
+        src = (Path(__file__).parent / "everbridge.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        wanted_assign = {"NOTIFICATION_TYPE_POLLING", "NOTIFICATION_TYPE_STANDARD",
+                         "_SMS_PUNCTUATION_NORMALIZATION"}
+        wanted_fn = ["normalize_sms_text", "_standard_type_payload",
+                     "_build_send_notification_payload", "_build_template_payload"]
+        ns: dict = {"_require_deliver_paths": lambda: [{"path": "stub"}],
+                    "_require_caller_id": lambda: "stub"}
+        for node in tree.body:
+            tgt = (node.targets[0] if isinstance(node, ast.Assign)
+                   else node.target if isinstance(node, ast.AnnAssign) else None)
+            if getattr(tgt, "id", None) in wanted_assign:
+                exec(ast.get_source_segment(src, node), ns)
+        fns = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+        for name in wanted_fn:
+            exec(ast.get_source_segment(src, fns[name]), ns)
+        return ns
+
+    _PASTED = ("Ground Searcher Request\n \nWhat:   Type 2 or better\n"
+               "Where:  Princess Campground. Highway 180\n-185, Black")
+    _KW = dict(org_id="1", event_id="E", event_name="N",
+               target_contact_ids=[], target_group_ids=["g"], category_id=7)
+
+    def test_live_send_body_has_no_nbsp(self):
+        p = self._ns()["_build_send_notification_payload"](
+            title="SOSAR - Fresno", body=self._PASTED, include_launchtype=True, **self._KW)
+        text = p["message"]["textMessage"]
+        assert " " not in text
+        assert "Highway 180" in text
+        assert "What:   Type 2" in text, "each NBSP becomes ONE space; nothing is collapsed"
+
+    def test_draft_template_body_has_no_nbsp(self):
+        p = self._ns()["_build_template_payload"](
+            title="SOSAR - Fresno", body=self._PASTED, **self._KW)
+        assert " " not in p["message"]["textMessage"]
+
+    def test_title_is_cleaned_too(self):
+        p = self._ns()["_build_send_notification_payload"](
+            title="SOSAR - Hume Lake — ’Fresno’", body="x",
+            include_launchtype=True, **self._KW)
+        assert p["message"]["title"] == "SOSAR - Hume Lake - 'Fresno'"
+
+    def test_clean_text_passes_through_unchanged(self):
+        body = "Need ground searchers, Technical Rescue to Richey Center.\n-305, Burns"
+        p = self._ns()["_build_send_notification_payload"](
+            title="SOSAR - X", body=body, include_launchtype=True, **self._KW)
+        assert p["message"]["textMessage"] == body
+
+    def test_followup_text_already_normalized_is_unchanged(self):
+        ns = self._ns()
+        once = ns["normalize_sms_text"](self._PASTED)
+        p = ns["_build_send_notification_payload"](
+            title="SOSAR - X", body=once, include_launchtype=True,
+            notification_type=ns["NOTIFICATION_TYPE_STANDARD"], **self._KW)
+        assert p["message"]["textMessage"] == once
