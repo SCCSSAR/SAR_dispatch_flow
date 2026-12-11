@@ -32,6 +32,7 @@ Specifically tested (Task 1.7):
     including Item 6 (`↳` indent, NOT 🔸 emoji)
 """
 import ast
+import textwrap
 import re
 from pathlib import Path
 
@@ -167,7 +168,7 @@ def format_pinned_welcome(
         last_seen_clean = _mrkdwn_escape(last_seen_clean)
         lines.append(f"Last seen: {last_seen_clean}")
     request_clean = request.strip()
-    if request_clean and request_clean.lower() != "[not recorded]":
+    if request_clean and not request_clean.startswith("["):
         request_clean = _mrkdwn_escape(request_clean)
         lines.append(f"Request: {request_clean}")
     if contact_clean:
@@ -1817,6 +1818,15 @@ class TestWelcomeRequestLine:
             msg = format_pinned_welcome(**self._kwargs(request=sentinel))
             assert "Request:" not in msg, sentinel
 
+    def test_absent_when_any_bracketed_sentinel(self):
+        """ops#746 put `Request:` on the photo path too, and the photo path
+        can echo Gemini's own bracketed instruction text when a box is blank
+        (the documented Last-seen leak). Any bracketed value is a sentinel."""
+        for sentinel in ("[agency's resource request from the form]",
+                         "[Request box blank]", "[not recorded]"):
+            msg = format_pinned_welcome(**self._kwargs(request=sentinel))
+            assert "Request:" not in msg, sentinel
+
     def test_sits_below_notes_and_above_contact(self):
         """subject → tasking → logistics."""
         msg = format_pinned_welcome(**self._kwargs(
@@ -2010,11 +2020,30 @@ class TestWelcomeRequestProductionParity:
             "the Request line is gone from the pinned welcome"
         )
 
-    def test_production_drops_the_not_recorded_sentinel(self):
-        prod = self._code_only(self._fn("format_pinned_welcome"))
-        assert 'request_clean.lower() != "[not recorded]"' in prod, (
-            "the sentinel guard is gone — 30% of PDF dispatches would show "
-            "'Request: [not recorded]' to every responder"
+    def test_production_drops_every_bracketed_sentinel(self):
+        """Structural, not a substring: the `if` that guards the Request
+        append must test `not request_clean.startswith("[")`.
+
+        ops#746 put `Request:` on the photo path, which can echo Gemini's
+        bracketed instruction text for a blank box, so the old exact
+        `!= "[not recorded]"` check would publish that text to responders.
+        """
+        tree = ast.parse(textwrap.dedent(self._fn("format_pinned_welcome")))
+        guards = [
+            n for n in ast.walk(tree)
+            if isinstance(n, ast.If) and any(
+                isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+                and "Request: " in ast.unparse(s.value) for s in n.body)
+        ]
+        assert len(guards) == 1, "expected exactly one `if` guarding the Request append"
+        test = guards[0].test
+        assert isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And), (
+            "the Request guard is no longer `request_clean and not …startswith('[')`"
+        )
+        rendered = [ast.unparse(v) for v in test.values]
+        assert rendered == ["request_clean", "not request_clean.startswith('[')"], (
+            f"the Request guard is now {ast.unparse(test)!r}; any bracketed value "
+            "must be dropped, or Gemini's own placeholder text reaches responders"
         )
 
     def test_production_orders_request_between_notes_and_contact(self):
@@ -2281,8 +2310,8 @@ class TestWelcomeLastSeenProductionParity:
 
         An exact `!= "[not recorded]"` comparison passed Gemini's own bracketed
         instruction text straight to responders while the Event Log and the D4H
-        record both omitted it — the field exists on BOTH intake paths, unlike
-        Request, which is PDF-only and so cannot carry a Gemini leak.
+        record both omitted it. Request got the same guard once ops#746 put it
+        on the photo path too.
         """
         prod = self._code_only()
         assert 'not last_seen_clean.startswith("[")' in prod, (

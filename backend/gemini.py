@@ -238,6 +238,10 @@ Last Known Position: [full address including street, city, and state — e.g., "
 Residence Address: [subject's home/residence address from form including city and state; \
 if same as Last Known Position, repeat it; if not on form, output "Not recorded"]
 Last Seen Wearing: [if present on form, else "Not recorded"]
+Last Seen With: [who the subject was last seen with, copied from the form's \
+"Last Seen With" box; if blank or not on the form, output "Not recorded"]
+Request: [the requesting agency's request, copied from the form's "Request" box \
+and written on one line; if blank or not on the form, output "[not recorded]"]
 Staging Area for Resources: [Copy the staging area written on the form by the officer, \
 if present, with verified spelling. This is the officer's designated RP (rendezvous point) \
 where the officer will be waiting — it takes absolute priority over app recommendations. \
