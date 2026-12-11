@@ -331,10 +331,11 @@ def format_pinned_welcome(
       exactly where a tail-truncation would have cut. Same reasoning as
       "Slack at-risk — no truncation".
 
-    PDF PATH ONLY, accepted knowingly: only pdf_extract.py emits a "Request:"
-    line; the Gemini JPEG prompt has no such field, so JPEG-path dispatches
-    never carry this line. Not worth adding to the ~50–80%-accuracy vision
-    track — the standing direction is to route forms to the PDF path instead.
+    BOTH intake paths since ops#746 (Bill, 2026-12-10): photo intake stays the
+    majority, and the 50–80% figure that once kept Request off the photo path
+    measures the checkbox grid, not single-line text boxes. The photo path can
+    echo Gemini's bracketed instruction text for a blank box, so ANY bracketed
+    value is dropped, the same guard as Last seen.
 
     STAGING IS NO LONGER IN THIS MESSAGE (issue #673). It is posted as its
     own pinned message by format_staging_message() — see that function for
@@ -399,10 +400,7 @@ def format_pinned_welcome(
     # sentinel is done HERE rather than in the frontend regex for the same
     # reason novel_notes() is server-side: this path is pytest-covered and that
     # regex is not.
-    # ANY bracketed value is absent, which is deliberately BROADER than the
-    # exact-literal check Request uses below. Request is PDF-path-only by
-    # Locked Decision — gemini.py has no such field — so the only sentinel it
-    # can ever receive is pdf_extract's literal "[not recorded]". Last Seen At
+    # ANY bracketed value is absent. Last Seen At, like Request since ops#746,
     # exists on BOTH paths, and the JPEG path can echo Gemini's own bracketed
     # instruction text ("[date/time only from form — e.g. …]") when it extracts
     # nothing; that is a documented recurring leak, already guarded for Event #
@@ -418,7 +416,7 @@ def format_pinned_welcome(
         last_seen_clean = _mrkdwn_escape(last_seen_clean)
         lines.append(f"Last seen: {last_seen_clean}")
     request_clean = request.strip()
-    if request_clean and request_clean.lower() != "[not recorded]":
+    if request_clean and not request_clean.startswith("["):
         request_clean = _mrkdwn_escape(request_clean)
         lines.append(f"Request: {request_clean}")
     if contact_clean:
