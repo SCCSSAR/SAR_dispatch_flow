@@ -5665,13 +5665,17 @@ class TestParseUtmString:
 _LATLNG_STAGING_RE_MIRROR = re.compile(
     r"^\(?\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)?$"
 )
+_LATLNG_STAGING_WS_RE_MIRROR = re.compile(
+    r"^\(?[^\S\n]*(-?\d+\.\d{3,})[^\S\n]+(-?\d+\.\d{3,})[^\S\n]*\)?$"
+)
 
 
 def _parse_latlng_string_mirror(text):
     """Mirror of main.py::_parse_latlng_string."""
     if not text or not str(text).strip():
         return None
-    m = _LATLNG_STAGING_RE_MIRROR.match(text.strip())
+    m = _LATLNG_STAGING_RE_MIRROR.match(text.strip()) or \
+        _LATLNG_STAGING_WS_RE_MIRROR.match(text.strip())
     if not m:
         return None
     lat_s, lng_s = m.group(1), m.group(2)
@@ -6017,6 +6021,18 @@ class TestStagingCoordinateProductionWiring:
             f"  mirror:  {_LATLNG_STAGING_RE_MIRROR.pattern}"
         )
 
+    def test_spaced_latlng_regex_matches_mirror(self):
+        src = self._main_src()
+        m = re.search(
+            r"_LATLNG_STAGING_WS_RE = re\.compile\(\n\s*r\"(.*?)\"\n\)", src
+        )
+        assert m, "_LATLNG_STAGING_WS_RE not found in main.py"
+        assert m.group(1) == _LATLNG_STAGING_WS_RE_MIRROR.pattern, (
+            "main.py::_LATLNG_STAGING_WS_RE drifted from the mirror in this file.\n"
+            f"  main.py: {m.group(1)}\n"
+            f"  mirror:  {_LATLNG_STAGING_WS_RE_MIRROR.pattern}"
+        )
+
     def test_production_latlng_parser_keeps_its_guards(self):
         """The regex alone is not the parser.
 
@@ -6206,6 +6222,151 @@ class TestStagingCoordinateProductionWiring:
             "The UTM→lat/lng substitution is no longer surfaced to the "
             "dispatcher — a silent rewrite of the officer's staging text is "
             "the specific complaint issue #646 was filed on."
+        )
+
+
+class TestSpaceSeparatedCoordinateStaging:
+    """A decimal pair written with a SPACE instead of a comma (2026-12-15).
+
+    Found while testing 1.11.87 with a Fresno mutual-aid form (Hume Lake):
+    the officer staging field held `36.80278  -118.93807`. The comma-only
+    regex did not see a coordinate, the text went to the geocoder, Google
+    answered with the state centroid "California", and the Event Log warned
+    that the officer's address could not be verified. The real location was
+    never plotted. Coordinate staging is normal on remote searches (Bill,
+    2026-07-31), so this is the #668 failure in a second spelling.
+
+    Shape (Bill, 2026-12-15): BOTH numbers carry 3 or more decimal places
+    and fall in lat/lng range. Precision is what separates a GPS or CalTopo
+    pair from times and prices (`10.30 11.45`), and it keeps the rejection of
+    a single number and of integer pairs. The recognised pair is REWRITTEN
+    to the comma form, with an Event Log line, because only the comma form
+    is known to work as the responders' maps query.
+
+    Behaviour tests EXECUTE the production function out of main.py source;
+    they do not test a copy.
+    """
+
+    @staticmethod
+    def _src():
+        return (Path(__file__).parent / "main.py").read_text(encoding="utf-8")
+
+    @classmethod
+    def _parse(cls):
+        src = cls._src()
+        tree = ast.parse(src)
+        ns: dict = {"re": re}
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(
+                getattr(t, "id", "").startswith("_LATLNG_STAGING")
+                for t in node.targets
+            ):
+                exec(ast.get_source_segment(src, node), ns)  # noqa: S102 - production source
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                  and n.name == "_parse_latlng_string")
+        exec(ast.get_source_segment(src, fn), ns)  # noqa: S102 - production source
+        return ns["_parse_latlng_string"]
+
+    # -- accepted ---------------------------------------------------------
+
+    @pytest.mark.parametrize("text,expected", [
+        ("36.80278  -118.93807", (36.80278, -118.93807)),   # the Fresno form
+        ("36.80278 -118.93807", (36.80278, -118.93807)),
+        ("36.80278\t-118.93807", (36.80278, -118.93807)),
+        ("  36.803 -118.938  ", (36.803, -118.938)),        # 3 places, minimum
+        ("(36.80278 -118.93807)", (36.80278, -118.93807)),  # parens, like comma form
+    ])
+    def test_space_separated_pair_parses(self, text, expected):
+        assert self._parse()(text) == expected
+
+    # -- rejected ---------------------------------------------------------
+
+    @pytest.mark.parametrize("text", [
+        "10.30 11.45",            # time- or price-like: 2 places each
+        "36.8 -118.9",            # too coarse to be a GPS fix
+        "36.80278 -118.9",        # only ONE side has the precision
+        "36.8 -118.93807",        # ...either side
+        "36802 -118938",          # integers (house numbers)
+        "36.80278  -118.93807 CA",  # anything after the pair = free text
+        "36.80278\n-118.93807",   # two lines, not one pair
+        "91.00000 -122.00000",    # lat out of range
+        "37.00000 -181.00000",    # lng out of range
+    ])
+    def test_non_coordinates_rejected(self, text):
+        assert self._parse()(text) is None
+
+    # -- the comma shape is unchanged --------------------------------------
+
+    @pytest.mark.parametrize("text,expected", [
+        ("37.26940, -122.03674", (37.26940, -122.03674)),
+        ("(37.26940, -122.03674)", (37.26940, -122.03674)),
+        ("40.27398, -124.07826", (40.27398, -124.07826)),
+        ("37.2, -122", (37.2, -122.0)),   # comma form: one decimal is enough
+    ])
+    def test_comma_pair_still_parses(self, text, expected):
+        assert self._parse()(text) == expected
+
+    @pytest.mark.parametrize("text", [
+        "37.26940", "1, 2", "37, -122", "10410, CA", "", "   ", None,
+    ])
+    def test_existing_rejections_survive(self, text):
+        assert self._parse()(text) is None
+
+    # -- Pass B rewrites the text, and says so ------------------------------
+
+    @classmethod
+    def _reformat_if(cls):
+        """The `elif` under `if _c_utm:` that handles a non-comma decimal pair.
+
+        Found by AST so the assertions below test STRUCTURE (what sits
+        directly inside the branch), not whether a token appears somewhere
+        in a 9,000-line module.
+        """
+        src = cls._src()
+        for node in ast.walk(ast.parse(src)):
+            if (isinstance(node, ast.If)
+                    and ast.unparse(node.test) == "_c_utm"
+                    and len(node.orelse) == 1
+                    and isinstance(node.orelse[0], ast.If)):
+                return node.orelse[0]
+        raise AssertionError(
+            "Pass B has no `elif` after `if _c_utm:` — a space-separated "
+            "coordinate is plotted but its text is never rewritten."
+        )
+
+    def test_passb_branch_condition_is_the_non_comma_shape(self):
+        branch = self._reformat_if()
+        assert ast.unparse(branch.test) == \
+            "_LATLNG_STAGING_RE.match(addr_part) is None", (
+                "The rewrite branch must fire exactly when the coordinate is "
+                "NOT already in the comma form. Inverted, it rewrites the "
+                "comma form and leaves the space form for the maps apps."
+            )
+
+    def test_passb_branch_rewrites_body_and_summary(self):
+        stmts = [ast.unparse(s) for s in self._reformat_if().body]
+        assert "_c_display = _format_coordinate_staging_display(_c_lat, _c_lng)" \
+            in stmts, (
+                "The space-separated pair is not rendered through the shared "
+                "display helper (Locked Decision: one coordinate, one rendering)."
+            )
+        assert "body = body.replace(addr_part, _c_display)" in stmts
+        assert "summary = summary.replace(addr_part, _c_display)" in stmts, (
+            "The staging TEXT is not rewritten. The marker would be right and "
+            "every responder's Slack maps link would search the space form."
+        )
+
+    def test_passb_branch_logs_the_rewrite(self):
+        """#646 rule: a change to the officer's staging text is never silent."""
+        appends = [
+            s for s in self._reformat_if().body
+            if isinstance(s, ast.Expr) and isinstance(s.value, ast.Call)
+            and ast.unparse(s.value.func) == "event_log_additions.append"
+        ]
+        assert len(appends) == 1, "no Event Log line for the rewrite"
+        assert ast.unparse(appends[0].value.args[0]) == (
+            "f'Staging coordinate reformatted for mapping: "
+            "{addr_part} → {_c_display}'"
         )
 
 
