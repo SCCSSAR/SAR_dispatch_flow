@@ -14967,3 +14967,78 @@ class TestMapBypassFollowsCalloutType:
             assert src.count(text) == 1, f"expected exactly one copy of: {text}"
         assert "(not recommended)" not in src
         assert "Create CalTopo map or check override" not in src
+
+
+# ---------------------------------------------------------------------------
+# ops#746 — the photo (Gemini) path and the PDF (AcroForm) path must emit the
+# same Initial Incident Summary fields, in the same order.
+# ---------------------------------------------------------------------------
+
+class TestPhotoPathSummaryFieldParity:
+    """`build_synthetic_summary()` exists to produce "the same structured
+    plain-text format that Gemini Pass 1 produces for JPEG forms" (its own
+    docstring), and every downstream reader parses that format by label.
+
+    The two templates drifted: the PDF path emitted `Last Seen With:` and
+    `Request:`, and the Gemini template never listed them, so a photographed
+    form dropped both boxes. Real callouts 2026-08-10, 2026-08-18 and
+    2026-12-07; on the last, `Last Seen With` read that the subject had run
+    away from a parent, the fact that set the ISRID scenario.
+
+    Both sides are read from PRODUCTION: SYSTEM_PROMPT is lifted out of
+    gemini.py with `ast` (gemini.py needs google.genai, which the build's
+    Step 0 python may not have, so test_gemini.py can be skipped wholesale),
+    and the PDF side runs the real builder on an empty form.
+    """
+
+    _LABEL_RE = re.compile(r"^([A-Z][A-Za-z #]*?):", re.MULTILINE)
+
+    @staticmethod
+    def _gemini_template() -> str:
+        src = (Path(__file__).parent / "gemini.py").read_text(encoding="utf-8")
+        prompt = next(
+            n.value.value for n in ast.parse(src).body
+            if isinstance(n, ast.Assign)
+            and any(getattr(t, "id", None) == "SYSTEM_PROMPT" for t in n.targets)
+            and isinstance(n.value, ast.Constant)
+        )
+        start = prompt.index("Initial Incident Summary:\n\nEvent Name:")
+        return prompt[start:prompt.index("\n---", start)]
+
+    @staticmethod
+    def _pdf_summary() -> str:
+        import pdf_extract
+        return pdf_extract.build_synthetic_summary({}, "Dispatcher", "2026-01-01 00:00").split("\n---")[0]
+
+    def _line(self, block: str, label: str) -> str:
+        m = re.search(rf"^{re.escape(label)}:[^\n]*$", block, re.MULTILINE)
+        assert m, f"no `{label}:` line"
+        return m.group(0)
+
+    def test_same_field_labels_in_the_same_order(self):
+        gemini_labels = self._LABEL_RE.findall(self._gemini_template())
+        pdf_labels = self._LABEL_RE.findall(self._pdf_summary())
+        assert gemini_labels == pdf_labels, (
+            "the photo-path and PDF-path summaries list different fields.\n"
+            f"  photo: {gemini_labels}\n  pdf:   {pdf_labels}\n"
+            "A field missing from the photo template is silently dropped from "
+            "every photographed form (ops#746)."
+        )
+
+    def test_blank_value_matches_the_pdf_sentinel(self):
+        """A blank box must render identically on both paths, so the sentinel
+        filters downstream (Slack welcome, D4H) treat both paths the same.
+        The expected literal is read from the PDF builder's own output."""
+        gemini, pdf = self._gemini_template(), self._pdf_summary()
+        for label in ("Last Seen With", "Request"):
+            blank = self._line(pdf, label).split(":", 1)[1].strip()
+            assert f'"{blank}"' in self._line(gemini, label), (
+                f"the photo template's `{label}:` line no longer tells Gemini to "
+                f"write {blank!r} for a blank box, which is what the PDF path emits"
+            )
+
+    def test_request_is_kept_to_one_line(self):
+        """The frontend reads `^Request:[ \\t]*(\\S[^\\n]*)$`, so only the first
+        physical line reaches Slack. The PDF path collapses the multi-line box
+        for the same reason; the photo path has to ask for it."""
+        assert "one line" in self._line(self._gemini_template(), "Request")

@@ -199,9 +199,8 @@ def _subject_last_seen_value(summary: str) -> str:
     the textarea into the dispatch payload — rather than through this helper. The
     two must not drift: while they did, a Gemini template leak reached responders
     on the pinned welcome while the Event Log and the D4H record correctly
-    omitted it. Note the rule is deliberately broader than the exact-literal
-    sentinel check ``Request:`` uses, which is sufficient there only because
-    Request is PDF-path-only and can never carry a Gemini leak.
+    omitted it. ``Request:`` uses the same any-bracket rule since ops#746 put it
+    on the photo path too.
     """
     m = _LAST_SEEN_AT_RE.search(summary or "")
     if not m:
