@@ -8632,7 +8632,8 @@ async def send_notification(
         selected_target_ids: list  — frontend-prefixed (g:<id> for groups, c:<id> for contacts)
         mp_name:             str   — full name for the pinned welcome MP line; comma form ("Last, First") preserved verbatim
         mp_age:              int   — for the pinned welcome MP line
-        mp_gender:           str   — "M" | "F" | "NB" | ""
+        mp_gender:           str   — IGNORED (ops#846): the Slack welcome reads gender from the
+                                     textarea via _subject_gender_value, the same reader D4H uses
         mp_at_risk:          str
         staging_address:     str
         staging_apple_url:   str
@@ -9137,7 +9138,7 @@ async def send_notification(
         event_name=event_name_human,
         mp_name=body.get("mp_name") or "",
         age=body.get("mp_age"),
-        gender=body.get("mp_gender") or _subject_gender_value(ocr_text),
+        gender=_subject_gender_value(ocr_text),
         at_risk=body.get("mp_at_risk") or "",
         # #845 — what the subject was last seen wearing. Directly below the MP
         # line (Bill, 2026-09-09): it is the most searchable physical fact about

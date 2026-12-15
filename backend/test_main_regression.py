@@ -15040,7 +15040,11 @@ class TestSubjectGenderFromDobLine:
         start = src.index("format_pinned_welcome(")
         end = src.index("format_staging_message(", start)
         call = self._code_only(src[start:end])
-        assert 'gender=body.get("mp_gender") or _subject_gender_value(ocr_text),' in call, (
-            "the Slack welcome no longer falls back to the DOB field's gender "
-            "word; the frontend always sends mp_gender as ''"
+        assert 'gender=_subject_gender_value(ocr_text),' in call, (
+            "the Slack welcome no longer reads gender from the DOB field"
+        )
+        # Aikido on #132: preferring the payload's mp_gender let Slack pin one
+        # gender while D4H recorded another. ONE reader, no payload override.
+        assert "mp_gender" not in call, (
+            "the Slack welcome reads mp_gender again, so it can disagree with D4H"
         )
