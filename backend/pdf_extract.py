@@ -81,9 +81,24 @@ NOT_ANSWERED = "NOT ANSWERED (flag for follow-up)"
 # "84 YEARS OLD (DOB UNKNOWN)", which is this exact situation stated twice —
 # the agency gave an age BECAUSE it had no date of birth. Rejecting it for the
 # parenthetical would decline the clearest example of the case.
+#
+# ops#774 reopened 2026-12-14: "79 yo female" rendered "?yo" in Slack, because
+# any gender word after the age declined the whole value. The list below is
+# broad and inclusive (Bill, 2026-12-14) but CLOSED, so an unlisted word still
+# declines. Single letters need an explicit year unit: in an age field "18 M"
+# can mean 18 MONTHS, and reading it as years would make an infant an adult.
+# The word is only tolerated here; carrying gender to Slack and D4H is ops#846.
+_DOB_GENDER_WORDS = (
+    r"trans(?:gender)?\s+(?:woman|man|female|male)|transgender"
+    r"|non[\s\-]?binary|female|male|woman|man|girl|boy"
+    r"|mtf|ftm|nb|unknown|unk"
+)
 _BARE_AGE_RE = re.compile(
-    r"^(?:age\s*[:\-]?\s*)?(\d{1,3})\s*(?:y/?o|yo|yrs?|years?(?:\s+old)?)?\.?"
-    r"(?:\s*\([^)]*\))?$",
+    r"^(?:age\s*[:\-]?\s*)?(\d{1,3})"
+    r"(?:\s*(?:y/?o|yo|yrs?|years?(?:\s+old)?)\.?"
+    rf"(?:[\s,/\-]+(?:{_DOB_GENDER_WORDS}|[mfxu]))?"
+    rf"|(?:[\s,/\-]+(?:{_DOB_GENDER_WORDS}))?)"
+    r"\.?(?:\s*\([^)]*\))?$",
     re.IGNORECASE,
 )
 _MAX_PLAUSIBLE_AGE = 120

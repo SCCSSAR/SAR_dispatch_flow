@@ -377,6 +377,70 @@ class TestBareAgeInDobField:
         assert re.search(r"\((\d+)\s+years?\s+old\)", self._dob_line("24 yo")).group(1) == "24"
 
 
+class TestBareAgeWithGenderWord:
+    """ops#774 reopened 2026-12-14: "79 yo female" in the DOB field rendered
+    "?yo" in Slack on 1.11.86. The #774 pattern accepted only an age, a unit and
+    a parenthetical, so any gender word after the age declined the whole value.
+
+    The word list is deliberately broad and inclusive (Bill, 2026-12-14) but
+    CLOSED: anything not on it still declines, so nothing is guessed. This PR
+    only TOLERATES the word so the age survives; carrying the gender itself to
+    Slack and D4H is ops#846.
+    """
+
+    def _dob_line(self, dob_raw):
+        fields = dict(_FULL_FIELDS)
+        fields["mp_dob"] = dob_raw
+        summary = build_synthetic_summary(
+            fields, dispatcher_last_name="Burns", intake_timestamp="2026-03-03 14:30",
+        )
+        return next(l for l in summary.splitlines() if l.startswith("DOB:"))
+
+    @pytest.mark.parametrize("raw", [
+        # the reproduction and the October ops#846 data point
+        "79 yo female", "79 yo male",
+        "79 YO FEMALE", "79yo female", "79 y/o female", "79 years old female",
+        "79 yrs male", "79 yo, female", "79 yo - female", "79 yo/female",
+        "79 female", "79 male", "79 woman", "79 man", "9 girl", "9 boy",
+        "79 non-binary", "79 nonbinary", "79 non binary", "79 yo NB",
+        "79 trans woman", "79 trans man", "79 transgender woman",
+        "79 transgender man", "79 trans female", "79 trans male",
+        "79 transgender", "79 yo MTF", "79 yo FTM",
+        "79 unknown", "79 yo unk",
+        # single letters, AFTER an explicit year unit
+        "79 yo F", "79 yo M", "79 yo X", "79 yo U", "79 years old f",
+        # a trailing parenthetical still follows, as in the corpus shape
+        "79 yo female (DOB unknown)", "Age: 79 female",
+    ])
+    def test_age_survives_a_gender_word(self, raw):
+        assert _bare_age(raw) == (9 if raw.startswith("9 ") else 79)
+
+    @pytest.mark.parametrize("raw", [
+        # "M" in an age field can mean MONTHS. Reading "18 M" as 18 years would
+        # make an infant an adult, so a bare letter needs an explicit year unit.
+        "18 M", "18 m", "79 F", "79 X", "79 U",
+        "24 months", "18 mo",
+        # not on the list: declines, never guessed
+        "79 yo females", "79 yo WFA", "79 yo white female", "79 yo lady",
+        "79 yo female adult", "79 trans", "79 yo F M",
+    ])
+    def test_unlisted_or_ambiguous_still_declines(self, raw):
+        assert _bare_age(raw) is None
+
+    def test_summary_line_carries_the_hint_and_keeps_the_text(self):
+        assert self._dob_line("79 yo female") == "DOB: 79 yo female (79 years old)"
+
+    def test_hint_not_doubled_with_a_gender_word(self):
+        assert _bare_age("79 yo female (79 years old)") is None
+        assert self._dob_line("79 yo female (79 years old)") == "DOB: 79 yo female (79 years old)"
+
+    def test_frontend_age_parser_reads_it(self):
+        r"""index.html::_ebParseAgeFromDob keys on /\((\d+)\s+years?\s+old\)/i --
+        the parser that rendered "?yo" on the 2026-12-14 Slack pin."""
+        m = re.search(r"\((\d+)\s+years?\s+old\)", self._dob_line("79 yo female"))
+        assert m is not None and m.group(1) == "79"
+
+
 class TestBuildSyntheticSummary:
     def _summary(self, fields=None, last_name="Burns", timestamp="2026-03-03 14:30"):
         return build_synthetic_summary(
