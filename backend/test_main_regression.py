@@ -14967,3 +14967,80 @@ class TestMapBypassFollowsCalloutType:
             assert src.count(text) == 1, f"expected exactly one copy of: {text}"
         assert "(not recommended)" not in src
         assert "Create CalTopo map or check override" not in src
+
+
+class TestSubjectGenderFromDobLine:
+    """ops#846 interim (Bill, 2026-12-14): the gender a dispatcher typed after
+    the age in the DOB field ("79 yo female") reaches the Slack MP line and the
+    D4H Subject sex. Both read the LIVE textarea through ONE helper, so a
+    dispatcher's correction reaches both and the two cannot disagree.
+
+    Runs the real helper out of main.py (it needs only `re` and pdf_extract),
+    then pins the two call sites that feed it to Slack and D4H.
+    """
+
+    @staticmethod
+    def _main():
+        return (Path(__file__).parent / "main.py").read_text(encoding="utf-8")
+
+    @staticmethod
+    def _code_only(text):
+        body = re.sub(r'""".*?"""', "", text, flags=re.DOTALL)
+        return "\n".join(l.split("#")[0] for l in body.splitlines())
+
+    @classmethod
+    def _helper(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "pdf_extract_for_gender_test", Path(__file__).parent / "pdf_extract.py")
+        pdf_extract = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pdf_extract)
+        src = cls._main()
+        tree = ast.parse(src)
+        regex = next(n for n in tree.body if isinstance(n, ast.Assign)
+                     and any(getattr(t, "id", "") == "_DOB_GENDER_LINE_RE" for t in n.targets))
+        fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                  and n.name == "_subject_gender_value")
+        ns = {"re": re, "gender_code_from_dob": pdf_extract.gender_code_from_dob}
+        exec(ast.get_source_segment(src, regex), ns)
+        exec(ast.get_source_segment(src, fn), ns)
+        return ns["_subject_gender_value"]
+
+    @pytest.mark.parametrize("summary,code", [
+        ("Missing Person: Pat Q\nDOB: 79 yo female (79 years old)\nLast Seen At: x\n", "F"),
+        ("DOB: 79 yo MTF (79 years old)\n", "TW"),
+        ("DOB: 79 yo (79 years old)\n", ""),
+        ("DOB: 1/15/1960 (66 years old)\n", ""),
+        ("Missing Person: Pat Q\n", ""),
+        ("", ""),
+        (None, ""),
+    ])
+    def test_reads_the_dob_line(self, summary, code):
+        assert self._helper()(summary) == code
+
+    def test_blank_dob_line_does_not_read_the_next_field(self):
+        """The #735 defect class: `\\s*` crosses the newline, so a blank DOB
+        would read the NEXT line. Here that line is shaped to be accepted."""
+        assert self._helper()("DOB:\n79 yo female\n") == ""
+
+    def test_only_the_dob_label_at_line_start(self):
+        assert self._helper()("Event Log:\n10:00 - see DOB: 79 yo female\n") == ""
+
+    def test_d4h_sex_comes_from_the_helper(self):
+        src = self._main()
+        start = src.index('"mp_age":                      mp_age,')
+        end = src.index('"officer_name":', start)
+        stanza = self._code_only(src[start:end])
+        assert '"mp_sex":                      _subject_gender_value(ocr_text),' in stanza, (
+            "the D4H Subject sex no longer reads the DOB field's gender word"
+        )
+
+    def test_slack_welcome_gender_comes_from_the_helper(self):
+        src = self._main()
+        start = src.index("format_pinned_welcome(")
+        end = src.index("format_staging_message(", start)
+        call = self._code_only(src[start:end])
+        assert 'gender=body.get("mp_gender") or _subject_gender_value(ocr_text),' in call, (
+            "the Slack welcome no longer falls back to the DOB field's gender "
+            "word; the frontend always sends mp_gender as ''"
+        )

@@ -54,12 +54,17 @@ logger = logging.getLogger(__name__)
 _HHMM_SUFFIX_RE = re.compile(r"\s\d{4}$")
 
 # Item 4 (design Section 5) — gender long-form mapping.
-# Pinned welcome message renders human-readable forms; OCR short-forms
-# (M/F/NB) are mapped here. Unknown/empty → "Unknown".
+# Pinned welcome message renders human-readable forms. Codes come from
+# pdf_extract.gender_code_from_dob (ops#846 interim). Unknown/empty → "" and
+# the MP line leaves gender off: "Unknown" read as "the officer did not know",
+# when the truth was that nobody asked (ops#846 item 6).
 _GENDER_LONG_FORM = {
     "M":  "Male",
     "F":  "Female",
     "NB": "Non-Binary",
+    "TW": "Trans woman",
+    "TM": "Trans man",
+    "T":  "Transgender",
 }
 
 
@@ -161,10 +166,10 @@ def incident_channel_name_with_collision_suffix(event_name_with_hhmm: str) -> st
 def _gender_display(gender: str) -> str:
     """Map OCR short-form gender to long-form display string.
 
-    Item 4 (design Section 5): unknown or empty input renders 'Unknown' so
-    the MP line stays well-formed. Whitespace tolerated and case-insensitive.
+    Unknown or empty input renders "" and the caller leaves gender off the
+    MP line (ops#846 item 6). Whitespace tolerated and case-insensitive.
     """
-    return _GENDER_LONG_FORM.get((gender or "").strip().upper(), "Unknown")
+    return _GENDER_LONG_FORM.get((gender or "").strip().upper(), "")
 
 
 def _mrkdwn_escape(text: str) -> str:
@@ -357,7 +362,8 @@ def format_pinned_welcome(
     - mp_name is rendered as-is. If the OCR captured "Lastname, Firstname"
       the comma is preserved verbatim (officer convention, not normalized).
     - Caller passes event_name with the HHMM suffix already stripped.
-    - gender renders long-form (Male/Female/Non-Binary).
+    - gender renders long-form (Male/Female/Trans woman/...); left off when
+      none was stated, never "Unknown" (ops#846 item 6).
     - at_risk empty → 'no risk factors' literal (NOT a missing trailing comma).
     """
     gender_display = _gender_display(gender)
@@ -376,7 +382,8 @@ def format_pinned_welcome(
     notes_clean = novel_notes(notes, at_risk_clean)
     mp_name = _mrkdwn_escape(mp_name)
     at_risk_clean = _mrkdwn_escape(at_risk_clean)
-    mp_line = f"MP: {mp_name} – {age_str} {gender_display}, {at_risk_clean}"
+    age_gender = f"{age_str} {gender_display}" if gender_display else age_str
+    mp_line = f"MP: {mp_name} – {age_gender}, {at_risk_clean}"
 
     contact_clean = officer_contact.strip()
     event_name = _mrkdwn_escape(event_name)

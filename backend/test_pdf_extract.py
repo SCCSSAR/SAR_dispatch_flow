@@ -441,6 +441,64 @@ class TestBareAgeWithGenderWord:
         assert m is not None and m.group(1) == "79"
 
 
+class TestGenderCodeFromDob:
+    """ops#846 interim: the gender word a dispatcher typed after the age in the
+    DOB field, as one canonical code for Slack and D4H.
+
+    Codes: M, F, TW (trans woman), TM (trans man), T (transgender, identity not
+    stated), NB, and "" for nothing stated. The word list is #131's, so the age
+    and the gender are read by one pattern and cannot disagree. It reads the
+    value AS IT SITS IN THE TEXTAREA, i.e. after #131 appended the hint.
+    """
+
+    @pytest.mark.parametrize("raw,code", [
+        ("79 yo male", "M"), ("79 man", "M"), ("9 boy", "M"), ("79 yo M", "M"),
+        ("79 yo female", "F"), ("79 woman", "F"), ("9 girl", "F"), ("79 yo f", "F"),
+        ("79 YO FEMALE", "F"), ("79 yo, female", "F"), ("79 yo/female", "F"),
+        ("79 trans woman", "TW"), ("79 trans female", "TW"),
+        ("79 transgender woman", "TW"), ("79 transgender female", "TW"),
+        ("79 yo MTF", "TW"),
+        ("79 trans man", "TM"), ("79 trans male", "TM"),
+        ("79 transgender man", "TM"), ("79 transgender male", "TM"),
+        ("79 yo FTM", "TM"),
+        ("79 transgender", "T"),
+        ("79 non-binary", "NB"), ("79 nonbinary", "NB"), ("79 non binary", "NB"),
+        ("79 yo NB", "NB"), ("79 yo X", "NB"),
+        ("79 unknown", ""), ("79 yo unk", ""), ("79 yo U", ""),
+    ])
+    def test_every_listed_word_maps(self, raw, code):
+        assert pdf_extract.gender_code_from_dob(raw) == code
+
+    @pytest.mark.parametrize("raw,code", [
+        # what the textarea actually holds once #131 has appended the hint
+        ("79 yo female (79 years old)", "F"),
+        ("79 yo MTF (79 years old)", "TW"),
+        ("79 yo female (DOB unknown) (79 years old)", "F"),
+        ("Age: 9 girl (9 years old)", "F"),
+    ])
+    def test_reads_the_value_after_the_hint_was_appended(self, raw, code):
+        assert pdf_extract.gender_code_from_dob(raw) == code
+
+    @pytest.mark.parametrize("raw", [
+        "79 yo", "79 yo (79 years old)", "1/15/1960 (66 years old)",
+        "84 YEARS OLD (DOB UNKNOWN) (84 years old)",
+        "79 F", "18 M",          # a bare letter needs a year unit (#131)
+        "79 yo WFA", "79 yo white female", "79 yo lady", "79 trans",
+        "female", "female 79",   # no age first: not the #131 shape
+        "", None,
+    ])
+    def test_nothing_stated_is_empty(self, raw):
+        assert pdf_extract.gender_code_from_dob(raw) == ""
+
+    def test_age_and_gender_come_from_the_same_pattern(self):
+        """A value the age reader declines must never yield a gender: the two
+        are one reading of one field, and a gender with no age would mean the
+        second pattern accepted something the first refused."""
+        for raw in ("79 F", "79 yo females", "79 yo F M", "~79 female"):
+            assert _bare_age(raw) is None
+            assert pdf_extract.gender_code_from_dob(raw) == ""
+
+
 class TestBuildSyntheticSummary:
     def _summary(self, fields=None, last_name="Burns", timestamp="2026-03-03 14:30"):
         return build_synthetic_summary(

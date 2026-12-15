@@ -48,6 +48,9 @@ _GENDER_LONG_FORM = {
     "M":  "Male",
     "F":  "Female",
     "NB": "Non-Binary",
+    "TW": "Trans woman",
+    "TM": "Trans man",
+    "T":  "Transgender",
 }
 
 
@@ -93,7 +96,7 @@ def incident_channel_name_with_collision_suffix(event_name_with_hhmm: str) -> st
 
 def _gender_display(gender: str) -> str:
     """Mirror of backend/slack.py::_gender_display()."""
-    return _GENDER_LONG_FORM.get((gender or "").strip().upper(), "Unknown")
+    return _GENDER_LONG_FORM.get((gender or "").strip().upper(), "")
 
 
 def novel_notes(raw_notes: str, at_risk: str) -> str:
@@ -146,7 +149,8 @@ def format_pinned_welcome(
     notes_clean = novel_notes(notes, at_risk_clean)
     mp_name = _mrkdwn_escape(mp_name)
     at_risk_clean = _mrkdwn_escape(at_risk_clean)
-    mp_line = f"MP: {mp_name} – {age_str} {gender_display}, {at_risk_clean}"
+    age_gender = f"{age_str} {gender_display}" if gender_display else age_str
+    mp_line = f"MP: {mp_name} – {age_gender}, {at_risk_clean}"
 
     contact_clean = officer_contact.strip()
     event_name = _mrkdwn_escape(event_name)
@@ -478,16 +482,16 @@ class TestGenderDisplay:
         assert _gender_display("  M  ") == "Male"
 
     def test_unknown_falls_through(self):
-        # If OCR returns an unrecognized value, render placeholder so the
-        # MP line still flows. Caller doesn't have to special-case this.
-        assert _gender_display("Q") == "Unknown"
+        # ops#846 item 6: an unrecognized value renders NOTHING. "Unknown"
+        # read as "the officer did not know"; the truth was we never asked.
+        assert _gender_display("Q") == ""
 
     def test_empty_string_falls_through(self):
-        assert _gender_display("") == "Unknown"
+        assert _gender_display("") == ""
 
     def test_none_safe(self):
         # Defensive — slack.py uses `(gender or "")` so None must not crash.
-        assert _gender_display(None) == "Unknown"
+        assert _gender_display(None) == ""
 
 
 # ---------------------------------------------------------------------------
@@ -574,10 +578,13 @@ class TestFormatPinnedWelcome:
         assert "MP: Alex Roe – 9yo Non-Binary, autism" in msg
 
     def test_mp_line_unknown_gender_falls_through(self):
+        """ops#846 item 6: no gender stated -> no gender token, and no stray
+        space before the comma."""
         msg = format_pinned_welcome(
             **self._kwargs(mp_name="Pat Q", age=50, gender="", at_risk="dementia")
         )
-        assert "MP: Pat Q – 50yo Unknown, dementia" in msg
+        assert "MP: Pat Q – 50yo, dementia" in msg
+        assert "Unknown" not in msg
 
     def test_at_risk_empty_renders_no_risk_factors(self):
         # Item 5 — a blank field is ambiguous to readers; explicit phrase
@@ -2307,3 +2314,70 @@ class TestWelcomeLastSeenProductionParity:
         assert "[:" not in stanza and "…" not in stanza, (
             f"a length cap appeared in the last-seen stanza: {stanza!r}"
         )
+
+
+# ---------------------------------------------------------------------------
+# ops#846 interim — gender from the DOB field, run against PRODUCTION slack.py
+# ---------------------------------------------------------------------------
+
+def _load_production_slack():
+    """Import the real backend/slack.py with slack_sdk stubbed out.
+
+    slack_sdk is only touched inside the SDK wrappers, never at import time
+    beyond the two names below, so a stub lets the PURE functions run exactly
+    as production ships them. Executing production beats mirroring it: a
+    mirror stays green while production drifts.
+    """
+    import importlib.util
+    import sys
+    import types
+    from unittest import mock
+
+    sdk = types.ModuleType("slack_sdk")
+    sdk.WebClient = object
+    errors = types.ModuleType("slack_sdk.errors")
+    errors.SlackApiError = type("SlackApiError", (Exception,), {})
+    sdk.errors = errors
+    with mock.patch.dict(sys.modules, {"slack_sdk": sdk, "slack_sdk.errors": errors}):
+        spec = importlib.util.spec_from_file_location(
+            "slack_production_under_test", Path(__file__).parent / "slack.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    return mod
+
+
+class TestWelcomeGenderProduction:
+    """ops#846 interim (Bill, 2026-12-14): the MP line shows the gender the
+    dispatcher stated, in the words given, and shows NOTHING when none was
+    stated — never "Unknown", which reads as "the officer did not know"."""
+
+    @pytest.fixture(scope="class")
+    def prod(self):
+        return _load_production_slack()
+
+    @staticmethod
+    def _mp_line(prod, gender, age=79):
+        msg = prod.format_pinned_welcome(
+            event_name="2026-12-18 Fresno PD Dennett", mp_name="Pat Q",
+            age=age, gender=gender, at_risk="None identified")
+        return next(l for l in msg.splitlines() if l.startswith("MP:"))
+
+    @pytest.mark.parametrize("code,shown", [
+        ("M", "Male"), ("F", "Female"), ("NB", "Non-Binary"),
+        ("TW", "Trans woman"), ("TM", "Trans man"), ("T", "Transgender"),
+    ])
+    def test_stated_gender_is_shown(self, prod, code, shown):
+        assert self._mp_line(prod, code) == f"MP: Pat Q – 79yo {shown}, None identified"
+
+    @pytest.mark.parametrize("code", ["", None, "Q", "U"])
+    def test_unstated_gender_is_left_off(self, prod, code):
+        assert self._mp_line(prod, code) == "MP: Pat Q – 79yo, None identified"
+
+    def test_missing_age_and_gender_together(self, prod):
+        """The 2026-12-14 screenshot's shape, minus the "Unknown"."""
+        assert self._mp_line(prod, "", age=None) == "MP: Pat Q – ?yo, None identified"
+
+    def test_mirror_agrees_with_production(self, prod):
+        assert _GENDER_LONG_FORM == prod._GENDER_LONG_FORM
+        for code in ("", "M", "TW", "Q"):
+            assert _gender_display(code) == prod._gender_display(code)

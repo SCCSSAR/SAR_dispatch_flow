@@ -84,6 +84,7 @@ from pdf_extract import (
     # private name so every call site and pin here is unchanged by the move.
     compute_age_from_dob as _compute_age_from_dob,
     extract_acroform_fields,
+    gender_code_from_dob,
     build_synthetic_summary,
     _normalize_datetime,
     MAX_PDF_BYTES,
@@ -284,6 +285,25 @@ def _subject_last_seen_wearing_value(summary: str) -> str:
     if value.casefold() in ("not recorded", "unknown", "n/a"):
         return ""
     return value
+
+
+# ops#846 interim (Bill, 2026-12-14): the gender a dispatcher typed after the
+# age in the DOB field ("79 yo female") — mutual-aid requests give age and sex,
+# and the form has no Gender box yet. Its OWN regex rather than _DOB_LINE_RE,
+# which uses `\s*` (the #735 shape) and on a blank DOB line would read the NEXT
+# line as the value.
+_DOB_GENDER_LINE_RE = re.compile(r"^DOB:[^\S\n]*(.+)$", re.MULTILINE)
+
+
+def _subject_gender_value(summary: str) -> str:
+    """The stated gender code ("M", "F", "TW", "TM", "T", "NB") or "".
+
+    The ONE reader for both the Slack MP line and the D4H Subject sex. It
+    reads the live textarea, so a dispatcher's correction reaches both, and
+    the frontend's mp_gender (always '') does not have to carry it.
+    """
+    m = _DOB_GENDER_LINE_RE.search(summary or "")
+    return gender_code_from_dob(m.group(1)) if m else ""
 
 
 def _residence_marker_description_lines(summary: str) -> list:
@@ -8549,7 +8569,7 @@ def _build_ocr_data_for_d4h(*, ocr_text: str, map_data: dict,
         "lkp_address":                 lkp_address,
         "mp_dob":                      mp_dob,
         "mp_age":                      mp_age,
-        "mp_sex":                      "",
+        "mp_sex":                      _subject_gender_value(ocr_text),
         "officer_name":                officer_name,
         "officer_phone":               officer_phone,
         "at_risk_indicators":          at_risk_indicators,
@@ -9117,7 +9137,7 @@ async def send_notification(
         event_name=event_name_human,
         mp_name=body.get("mp_name") or "",
         age=body.get("mp_age"),
-        gender=body.get("mp_gender") or "",
+        gender=body.get("mp_gender") or _subject_gender_value(ocr_text),
         at_risk=body.get("mp_at_risk") or "",
         # #845 — what the subject was last seen wearing. Directly below the MP
         # line (Bill, 2026-09-09): it is the most searchable physical fact about
