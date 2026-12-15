@@ -112,11 +112,44 @@ def _normalize_sex_for_d4h(raw: str) -> str:
     if not raw:
         return "OTHER"
     v = str(raw).strip().upper()
-    if v in ("M", "MALE"):
+    if v in ("M", "MALE", "TM"):
         return "MALE"
-    if v in ("F", "FEMALE"):
+    if v in ("F", "FEMALE", "TW"):
         return "FEMALE"
     return "OTHER"
+
+
+class TestNormalizeSexForD4HProduction:
+    """ops#846 (Bill, 2026-12-14): D4H accepts only MALE / FEMALE / OTHER, and
+    gender maps BY IDENTITY — a trans woman is FEMALE, a trans man is MALE.
+    Non-binary, transgender-unstated and nothing-stated all land in OTHER,
+    because D4H has no closer value.
+
+    Runs the REAL function out of d4h.py (pure, no httpx), so this cannot pass
+    against the mirror above while production says something else.
+    """
+
+    @staticmethod
+    def _prod():
+        src = (Path(__file__).parent / "d4h.py").read_text(encoding="utf-8")
+        node = next(n for n in ast.parse(src).body
+                    if isinstance(n, ast.FunctionDef) and n.name == "_normalize_sex_for_d4h")
+        ns: dict = {}
+        exec(ast.get_source_segment(src, node), ns)
+        return ns["_normalize_sex_for_d4h"]
+
+    @pytest.mark.parametrize("code,enum", [
+        ("M", "MALE"), ("F", "FEMALE"),
+        ("TW", "FEMALE"), ("TM", "MALE"),
+        ("T", "OTHER"), ("NB", "OTHER"), ("", "OTHER"), (None, "OTHER"),
+    ])
+    def test_maps_by_identity(self, code, enum):
+        assert self._prod()(code) == enum
+
+    def test_mirror_agrees_with_production(self):
+        prod = self._prod()
+        for v in ("M", "F", "TW", "TM", "T", "NB", "X", "U", "", "male", "female"):
+            assert _normalize_sex_for_d4h(v) == prod(v), v
 
 
 class TestNormalizeSexForD4H:

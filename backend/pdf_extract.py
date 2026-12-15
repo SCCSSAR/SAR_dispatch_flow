@@ -87,7 +87,8 @@ NOT_ANSWERED = "NOT ANSWERED (flag for follow-up)"
 # broad and inclusive (Bill, 2026-12-14) but CLOSED, so an unlisted word still
 # declines. Single letters need an explicit year unit: in an age field "18 M"
 # can mean 18 MONTHS, and reading it as years would make an infant an adult.
-# The word is only tolerated here; carrying gender to Slack and D4H is ops#846.
+# gender_code_from_dob() below reads the word through this same pattern
+# (ops#846 interim), so the age and the gender can never disagree.
 _DOB_GENDER_WORDS = (
     r"trans(?:gender)?\s+(?:woman|man|female|male)|transgender"
     r"|non[\s\-]?binary|female|male|woman|man|girl|boy"
@@ -96,8 +97,8 @@ _DOB_GENDER_WORDS = (
 _BARE_AGE_RE = re.compile(
     r"^(?:age\s*[:\-]?\s*)?(\d{1,3})"
     r"(?:\s*(?:y/?o|yo|yrs?|years?(?:\s+old)?)\.?"
-    rf"(?:[\s,/\-]+(?:{_DOB_GENDER_WORDS}|[mfxu]))?"
-    rf"|(?:[\s,/\-]+(?:{_DOB_GENDER_WORDS}))?)"
+    rf"(?:[\s,/\-]+(?P<gender_after_unit>{_DOB_GENDER_WORDS}|[mfxu]))?"
+    rf"|(?:[\s,/\-]+(?P<gender_bare>{_DOB_GENDER_WORDS}))?)"
     r"\.?(?:\s*\([^)]*\))?$",
     re.IGNORECASE,
 )
@@ -132,6 +133,45 @@ def _bare_age(raw: str) -> Optional[int]:
         return None
     age = int(m.group(1))
     return age if 0 <= age <= _MAX_PLAUSIBLE_AGE else None
+
+
+# ops#846 interim (Bill, 2026-12-14): one canonical code per word on the #131
+# list. Slack shows the words given (slack._GENDER_LONG_FORM) and D4H maps by
+# identity (d4h._normalize_sex_for_d4h): trans woman -> FEMALE, trans man ->
+# MALE. "transgender" alone states no identity, so it is its own code. An
+# explicit "unknown" states nothing and maps to "", the same as a blank.
+_GENDER_CODES = {
+    "m": "M", "male": "M", "man": "M", "boy": "M",
+    "f": "F", "female": "F", "woman": "F", "girl": "F",
+    "trans woman": "TW", "trans female": "TW", "transgender woman": "TW",
+    "transgender female": "TW", "mtf": "TW",
+    "trans man": "TM", "trans male": "TM", "transgender man": "TM",
+    "transgender male": "TM", "ftm": "TM",
+    "transgender": "T",
+    "non binary": "NB", "nonbinary": "NB", "nb": "NB", "x": "NB",
+    "u": "", "unk": "", "unknown": "",
+}
+
+# The hint _bare_age's caller appends. The textarea carries the value WITH it,
+# so it is stripped before the value is read again.
+_TRAILING_AGE_HINT_RE = re.compile(r"\s*\(\s*\d+\s*years?\s+old\s*\)\s*$", re.IGNORECASE)
+
+
+def gender_code_from_dob(dob_value: Optional[str]) -> str:
+    """The gender stated after the age in the DOB field, as a canonical code.
+
+    Returns "M", "F", "TW", "TM", "T", "NB", or "" when none was stated. Reads
+    through _BARE_AGE_RE, so a value whose age is not read yields no gender
+    either. Never infers: a word off the list, or no age before it, is "".
+    """
+    if not dob_value:
+        return ""
+    value = _TRAILING_AGE_HINT_RE.sub("", dob_value.strip())
+    if _bare_age(value) is None:
+        return ""
+    m = _BARE_AGE_RE.match(value.strip())
+    word = m.group("gender_after_unit") or m.group("gender_bare") or ""
+    return _GENDER_CODES.get(re.sub(r"[\s\-]+", " ", word.lower()), "")
 
 # Regex for US short date formats the officer might type into the form:
 #   "2/20/26", "02/20/2026", "2-20-26", "2/20/2026"

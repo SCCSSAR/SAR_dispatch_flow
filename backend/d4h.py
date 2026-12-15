@@ -258,6 +258,10 @@ def _normalize_sex_for_d4h(raw: str) -> str:
     Returns "OTHER" for anything that's not a clear MALE or FEMALE
     match — including empty / missing / None / non-binary expressions.
 
+    Maps BY IDENTITY (Bill, 2026-12-14, ops#846): "TW" (trans woman) is
+    FEMALE and "TM" (trans man) is MALE. Codes come from
+    pdf_extract.gender_code_from_dob.
+
     Currently the textarea doesn't expose a Sex field at all (per Task 5.2
     finding), so this defaults all current dispatches to OTHER until the
     intake form / OCR exposes the field.
@@ -268,9 +272,9 @@ def _normalize_sex_for_d4h(raw: str) -> str:
     if not raw:
         return "OTHER"
     v = str(raw).strip().upper()
-    if v in ("M", "MALE"):
+    if v in ("M", "MALE", "TM"):
         return "MALE"
-    if v in ("F", "FEMALE"):
+    if v in ("F", "FEMALE", "TW"):
         return "FEMALE"
     return "OTHER"
 
