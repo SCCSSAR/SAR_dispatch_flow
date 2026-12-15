@@ -1908,16 +1908,66 @@
   }
 
   // ---------------------------------------------------------------------------
-  // JS mirror of backend everbridge.compose_notification_body(). Bill picked
-  // live-mirror over edit-locks so the textarea stays in sync with the
-  // checkboxes/contacts. Backend re-composes on send; this is UX sugar only —
-  // the matching backend wording change ships in the same PR.
+  // ops#846 interim (Bill, 2026-12-15): the gender a dispatcher typed after the
+  // age in the DOB field ("79 yo female"), for the Everbridge body. A port of
+  // pdf_extract.gender_code_from_dob, which feeds Slack and D4H. The two must
+  // answer alike for every input: TestEverbridgeBodyGender runs this under node
+  // against the Python reader, and compares the word list and the codes.
+  // ---------------------------------------------------------------------------
+  const _DOB_GENDER_WORDS =
+    "trans(?:gender)?\\s+(?:woman|man|female|male)|transgender" +
+    "|non[\\s\\-]?binary|female|male|woman|man|girl|boy" +
+    "|mtf|ftm|nb|unknown|unk";
+  const _DOB_BARE_AGE_RE = new RegExp(
+    "^(?:age\\s*[:\\-]?\\s*)?(\\d{1,3})" +
+    "(?:\\s*(?:y/?o|yo|yrs?|years?(?:\\s+old)?)\\.?" +
+    "(?:[\\s,/\\-]+(" + _DOB_GENDER_WORDS + "|[mfxu]))?" +
+    "|(?:[\\s,/\\-]+(" + _DOB_GENDER_WORDS + "))?)" +
+    "\\.?(?:\\s*\\([^)]*\\))?$",
+    "i");
+  const _DOB_GENDER_CODES = {
+    "m": "M", "male": "M", "man": "M", "boy": "M",
+    "f": "F", "female": "F", "woman": "F", "girl": "F",
+    "trans woman": "TW", "trans female": "TW", "transgender woman": "TW",
+    "transgender female": "TW", "mtf": "TW",
+    "trans man": "TM", "trans male": "TM", "transgender man": "TM",
+    "transgender male": "TM", "ftm": "TM",
+    "transgender": "T",
+    "non binary": "NB", "nonbinary": "NB", "nb": "NB", "x": "NB",
+    "u": "", "unk": "", "unknown": "",
+  };
+  // How the body names each code. "transgender" and "non-binary" are
+  // adjectives, so they take "person". Plain ASCII: the body goes out by SMS.
+  const _EB_GENDER_NOUN = {
+    M: "male", F: "female", TW: "trans woman", TM: "trans man",
+    T: "transgender person", NB: "non-binary person",
+  };
+
+  function _dobGenderCode(dobValue) {
+    if (!dobValue) return "";
+    const value = dobValue.trim()
+      .replace(/\s*\(\s*\d+\s*years?\s+old\s*\)\s*$/i, "").trim();
+    if (/\(\s*\d+\s*years?\s+old\s*\)/i.test(value)) return "";
+    const m = value.match(_DOB_BARE_AGE_RE);
+    if (!m) return "";
+    const age = parseInt(m[1], 10);
+    if (!(age >= 0 && age <= 120)) return "";
+    const word = (m[2] || m[3] || "").toLowerCase().replace(/[\s\-]+/g, " ");
+    return _DOB_GENDER_CODES[word] || "";
+  }
+
+  // ---------------------------------------------------------------------------
+  // Composes the Everbridge body. Bill picked live-mirror over edit-locks so
+  // the textarea stays in sync with the checkboxes/contacts. The body is sent
+  // as the dispatcher sees it: backend everbridge.compose_notification_body()
+  // has no production caller.
   //   In-county:  "Need K9, UAS teams, for a missing X year old in City. ..."
   //   Mutual aid: "(Mutual aid request) Need K9, UAS teams, for a missing ..."
   // ---------------------------------------------------------------------------
-  function _ebComposeBody({ resources, age, city, dispatcherLastName, templateType }) {
+  function _ebComposeBody({ resources, age, gender, city, dispatcherLastName, templateType }) {
+    const noun = _EB_GENDER_NOUN[gender] || "";
     const agePhrase = (typeof age === "number" && !Number.isNaN(age))
-      ? `${age} year old`
+      ? `${age} year old${noun ? " " + noun : ""}`
       : "unknown age person";
     const cityPart = city || "[city]";
     const lastPart = dispatcherLastName || "[dispatcher]";
@@ -2074,6 +2124,7 @@
     const body = _ebComposeBody({
       resources,
       age: _ebParseAgeFromDob(parsed.dob),
+      gender: _dobGenderCode(parsed.dob),
       city: _ebParseCityFromLkp(parsed.lastSeenLoc),
       dispatcherLastName: _ebParseDispatcherLastName(parsed.dispatcher),
       templateType: _ebSelectedTemplate(),
