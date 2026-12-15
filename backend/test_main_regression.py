@@ -15048,3 +15048,124 @@ class TestSubjectGenderFromDobLine:
         assert "mp_gender" not in call, (
             "the Slack welcome reads mp_gender again, so it can disagree with D4H"
         )
+
+
+class TestEverbridgeBodyGender:
+    """ops#846 interim (Bill, 2026-12-15): the Everbridge body names the
+    stated gender — "a missing 79 year old female in Fresno".
+
+    The body is composed IN THE BROWSER (index.html::_ebComposeBody) and sent
+    as the dispatcher sees it; everbridge.compose_notification_body has no
+    production caller. So the reader exists twice: pdf_extract.py (Slack, D4H)
+    and index.html (this body). These tests RUN the JS under node and require
+    it to answer exactly as the Python does for every fixture, so the two
+    cannot drift. Skipped without node; the build machine has it.
+    """
+
+    FIXTURES = [
+        "79 yo female", "79 yo male", "79 YO FEMALE", "79yo female", "79 y/o female",
+        "79 years old female", "79 yrs male", "79 yo, female", "79 yo - female",
+        "79 yo/female", "79 female", "79 male", "79 woman", "79 man", "9 girl", "9 boy",
+        "79 non-binary", "79 nonbinary", "79 non binary", "79 yo NB",
+        "79 trans woman", "79 trans man", "79 transgender woman", "79 transgender man",
+        "79 trans female", "79 trans male", "79 transgender female",
+        "79 transgender male", "79 transgender", "79 yo MTF", "79 yo FTM",
+        "79 unknown", "79 yo unk", "79 yo F", "79 yo M", "79 yo X", "79 yo U",
+        "79 years old f", "79 yo female (DOB unknown)", "Age: 79 female",
+        "79 yo female (79 years old)", "79 yo MTF (79 years old)",
+        "79 yo female (DOB unknown) (79 years old)", "Age: 9 girl (9 years old)",
+        "18 M", "18 m", "79 F", "79 X", "79 U", "24 months", "18 mo",
+        "79 yo females", "79 yo WFA", "79 yo white female", "79 yo lady",
+        "79 yo female adult", "79 trans", "79 yo F M", "~79 female",
+        "79 yo", "79 yo (79 years old)", "1/15/1960 (66 years old)",
+        "84 YEARS OLD (DOB UNKNOWN) (84 years old)", "female", "female 79",
+        "121 female", "1995 female", "", "  79 yo female  ",
+    ]
+
+    @staticmethod
+    def _index():
+        return (Path(__file__).parent.parent / "frontend" / "index.html").read_text(encoding="utf-8")
+
+    @staticmethod
+    def _pdf_extract():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "pdf_extract_for_eb_gender_test", Path(__file__).parent / "pdf_extract.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    @classmethod
+    def _node(cls, expr):
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not available")
+        src = cls._index()
+        parts = [
+            'const _EB_ALL_MEMBERS_NAME = "All Members";',
+            "let _ebDispatcherOcean = \"305\";",
+        ]
+        for const in ("_DOB_GENDER_WORDS", "_DOB_BARE_AGE_RE", "_DOB_GENDER_CODES", "_EB_GENDER_NOUN"):
+            m = re.search(rf"^  const {const} =\s.*?;$", src, re.M | re.S)
+            assert m, f"{const} not found in index.html"
+            parts.append(m.group(0))
+        for name in ("_dobGenderCode", "_ebComposeBody"):
+            fn = re.search(rf"^  function {name}\(.*?\n  \}}$", src, re.M | re.S)
+            assert fn, f"{name} not found in index.html"
+            parts.append(fn.group(0))
+        program = "\n".join(parts) + f"\nconsole.log(JSON.stringify({expr}));"
+        out = subprocess.run([node, "-e", program], capture_output=True, text=True, timeout=30)
+        assert out.returncode == 0, out.stderr
+        return json.loads(out.stdout)
+
+    def test_js_reader_answers_exactly_as_python(self):
+        py = self._pdf_extract()
+        js = self._node(f"{json.dumps(self.FIXTURES)}.map(_dobGenderCode)")
+        mismatches = [(raw, py.gender_code_from_dob(raw), got)
+                      for raw, got in zip(self.FIXTURES, js)
+                      if py.gender_code_from_dob(raw) != got]
+        assert not mismatches, f"JS and Python disagree (raw, python, js): {mismatches}"
+
+    def test_fixtures_exercise_every_code(self):
+        """A parity test over fixtures that all answer "" would pass with both
+        readers broken. Require every code to appear."""
+        py = self._pdf_extract()
+        seen = {py.gender_code_from_dob(r) for r in self.FIXTURES}
+        assert seen == {"", "M", "F", "TW", "TM", "T", "NB"}, seen
+
+    def test_js_word_list_and_codes_match_python(self):
+        py = self._pdf_extract()
+        assert self._node("_DOB_GENDER_WORDS") == py._DOB_GENDER_WORDS
+        assert self._node("_DOB_GENDER_CODES") == py._GENDER_CODES
+
+    def _body(self, age, gender):
+        return self._node(
+            "_ebComposeBody({resources: [], age: %s, gender: %s, city: 'Fresno', "
+            "dispatcherLastName: 'Burns', templateType: 'incounty'})"
+            % (json.dumps(age), json.dumps(gender)))
+
+    @pytest.mark.parametrize("code,phrase", [
+        ("M", "79 year old male"), ("F", "79 year old female"),
+        ("TW", "79 year old trans woman"), ("TM", "79 year old trans man"),
+        ("T", "79 year old transgender person"), ("NB", "79 year old non-binary person"),
+        ("", "79 year old"),
+    ])
+    def test_body_names_the_stated_gender(self, code, phrase):
+        assert f"for a missing {phrase} in Fresno." in self._body(79, code)
+
+    def test_no_age_keeps_the_existing_wording(self):
+        assert "for a missing unknown age person in Fresno." in self._body(None, "F")
+
+    def test_body_is_sms_clean(self):
+        """#127: every Everbridge message must survive SMS. Plain ASCII only."""
+        for code in ("M", "F", "TW", "TM", "T", "NB"):
+            assert self._body(79, code).isascii(), code
+
+    def test_recompute_passes_the_gender(self):
+        src = self._index()
+        fn = re.search(r"^  function _ebRecomputeBody\(.*?\n  \}$", src, re.M | re.S)
+        assert fn, "_ebRecomputeBody not found"
+        code = "\n".join(l.split("//")[0] for l in fn.group(0).splitlines())
+        assert "gender: _dobGenderCode(parsed.dob)," in code, (
+            "the Everbridge body no longer reads the DOB field's gender"
+        )
