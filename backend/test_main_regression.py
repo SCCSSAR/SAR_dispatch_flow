@@ -3433,6 +3433,44 @@ class TestPollingTimingMirror:
         assert _module_constant("incidents.py", "HARD_CAP_S") == 4 * 60 * 60
 
 
+def _production_check_stop_conditions():
+    """Execute main.py's real _check_stop_conditions (pure: datetime + the two
+    module constants), so the idle stop is tested on what the poller runs, not
+    on test_poll_incident.py's hand-written copy."""
+    import datetime as _dt
+    path = Path(__file__).parent / "main.py"
+    tree = ast.parse(path.read_text())
+    fn = next(n for n in tree.body
+              if isinstance(n, ast.FunctionDef) and n.name == "_check_stop_conditions")
+    ns = {
+        "datetime": _dt,
+        "_IDLE_S": _module_constant("main.py", "_IDLE_S"),
+        "_HARD_CAP_S": _module_constant("main.py", "_HARD_CAP_S"),
+    }
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), str(path), "exec"), ns)
+    return ns["_check_stop_conditions"]
+
+
+class TestIdleStopRunsOnProduction:
+    def _stop_reason(self, quiet_minutes):
+        import datetime as _dt
+        now = _dt.datetime(2026, 12, 16, 15, 0, tzinfo=_dt.timezone.utc)
+        doc = {"created_at": now - _dt.timedelta(minutes=quiet_minutes)}
+        return _production_check_stop_conditions()(
+            doc=doc, poll_response={"notif_status": "Active"},
+            mode_tolerance_s=600, now_dt=now,
+        )
+
+    def test_a_reply_at_95_minutes_is_still_polled_for(self):
+        assert self._stop_reason(95) is None
+
+    def test_polling_stops_after_2_quiet_hours(self):
+        assert self._stop_reason(120) == "idle"
+
+    def test_just_under_2_hours_keeps_polling(self):
+        assert self._stop_reason(119) is None
+
+
 # everbridge.py::list_groups — pageSize must be 1000 to pre-empt silent
 # truncation of the dispatcher group list. EB's default pageSize is 100;
 # SCCSSAR has ~12 visible groups today but future expansion could exceed
