@@ -554,7 +554,10 @@ def _build_send_notification_payload(
                 "accountId": 0, "resourceBundleId": 0, "organizationId": 0,
                 "id": 0, "createdId": 0, "lastModifiedId": 0,
             }],
-            "duration": 1,
+            # Replies are accepted for 2 hours, but contactCycles/cycleInterval
+            # still finish every contact attempt in the first few minutes: the
+            # extra hour waits for answers, it does not re-page (ops#914).
+            "duration": 2,
             "durationTimeUnit": "HOURS",
             "contactCycles": 2,
             "cycleInterval": 2,

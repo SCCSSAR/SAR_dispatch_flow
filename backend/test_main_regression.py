@@ -3407,28 +3407,30 @@ class TestEverbridgeDiscoveryQueryParam:
         )
 
 
-# main.py::_check_stop_conditions — idle timeout mirror of
-# incidents.py::IDLE_S. Cross-file pin enforces that a future change in
-# one site doesn't silently drift from the other. 60 min matches the
-# team's stand-down policy after the 2026-05-07 SJSU live incident
-# review (was 30 min — too aggressive).
-_IDLE_S_MIRROR     = 60 * 60
-_HARD_CAP_S_MIRROR = 4 * 60 * 60
+# main.py::_check_stop_conditions keeps its own copies of the idle and
+# hard-cap timeouts (so it stays import-free) beside incidents.py's. These
+# pins READ both files, so the two sites cannot drift. The idle stop is
+# 2 hours (ops#914, Bill 2026-12-16): Everbridge accepts replies for 2 hours,
+# and a YES that arrives after polling stops never reaches Slack or D4H.
+def _module_constant(filename: str, name: str) -> int:
+    path = Path(__file__).parent / filename
+    tree = ast.parse(path.read_text())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == name for t in node.targets
+        ):
+            return eval(compile(ast.Expression(node.value), str(path), "eval"), {})
+    raise AssertionError(f"{filename} has no module-level {name} assignment")
 
 
 class TestPollingTimingMirror:
-    """Pre-flight pin for the main.py mirror of the idle/hard-cap timeouts.
-    main.py keeps its own copies of these constants so _check_stop_conditions
-    stays import-free; this test makes sure both sites move together."""
+    def test_idle_2_hours_in_both_sites(self):
+        assert _module_constant("main.py", "_IDLE_S") == 2 * 60 * 60
+        assert _module_constant("incidents.py", "IDLE_S") == 2 * 60 * 60
 
-    def test_idle_60_minutes(self):
-        # main.py:_IDLE_S MUST equal 60 * 60 (seconds). Mirrored from
-        # incidents.py::IDLE_S which test_incidents.py pins separately.
-        assert _IDLE_S_MIRROR == 60 * 60
-
-    def test_hard_cap_4_hours(self):
-        # main.py:_HARD_CAP_S MUST equal 4 * 60 * 60 (seconds).
-        assert _HARD_CAP_S_MIRROR == 4 * 60 * 60
+    def test_hard_cap_4_hours_in_both_sites(self):
+        assert _module_constant("main.py", "_HARD_CAP_S") == 4 * 60 * 60
+        assert _module_constant("incidents.py", "HARD_CAP_S") == 4 * 60 * 60
 
 
 # everbridge.py::list_groups — pageSize must be 1000 to pre-empt silent

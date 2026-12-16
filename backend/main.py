@@ -10523,7 +10523,7 @@ async def confirm_draft_sent(
 #   - notificationStatus in {"Completed", "Stopped"} → terminal (Phase 0 Task 8)
 #   - manual_stop_requested flag set on the doc      → "manual"
 #   - 4 hour hard cap from created_at                 → "hard_cap"
-#   - 60 min idle (no new responder)                  → "idle"
+#   - 2 h idle (no new responder)                     → "idle"
 #   - errors-since-first-error exceeds mode tolerance → "error"
 # Plus a 30 min pre-discovery timeout for safe-mode draft path → "draft_unsent"
 # ---------------------------------------------------------------------------
@@ -10570,7 +10570,7 @@ def _check_stop_conditions(
       3. notificationStatus == Stopped — someone stopped the EB notification
          outside our app (manual EB UI action).
       4. hard_cap — 4 hours elapsed; bound runaway chains.
-      5. idle — 60 min with no new responder; conclude an effectively-over
+      5. idle — 2 h with no new responder; conclude an effectively-over
          incident.
       6. error — first_error_at + tolerance exceeded; mode-dependent
          (10 min full / 30 min safe; passed in as mode_tolerance_s).
@@ -10600,7 +10600,7 @@ def _check_stop_conditions(
         if (now_dt - created_at).total_seconds() >= _HARD_CAP_S:
             return "hard_cap"
 
-    # 4. Idle stop (60 min since last_responder_at; falls back to
+    # 4. Idle stop (2 h since last_responder_at; falls back to
     #    created_at if no responder ever arrived).
     last_resp = doc.get("last_responder_at") or created_at
     if isinstance(last_resp, datetime.datetime):
@@ -10620,7 +10620,7 @@ def _check_stop_conditions(
 # without an incidents.py import — same pattern as the test mirror).
 # Pinned by test_main_regression.py — change here AND in incidents.py + test_poll_incident.py.
 _HARD_CAP_S = 4 * 60 * 60
-_IDLE_S     = 60 * 60
+_IDLE_S     = 2 * 60 * 60
 
 
 def _norm_for_email_match(s: str) -> str:
