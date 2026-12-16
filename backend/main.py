@@ -73,6 +73,7 @@ from gdocs import create_incident_doc
 # "^from incidents import new_skeleton_incident_doc" (PR-G.LOW item 4).
 from incidents import new_skeleton_incident_doc
 from incidents import followup_tombstone_is_dead
+from incidents import stop_original_page
 from image_validation import validate_jpeg_bytes, validate_jpeg_upload
 from rate_limit import check_rate_limits
 from secret_health import get_all_token_health
@@ -10074,6 +10075,8 @@ async def send_followup_notification(
         raise HTTPException(status_code=400, detail="Missing title")
     if not raw_body:
         raise HTTPException(status_code=400, detail="Missing body")
+    # ops#915: opt-in. Only JSON true counts; a string "false" is truthy.
+    stop_original = payload.get("stop_original") is True
 
     await check_rate_limits(dispatcher.get("email", ""))
     import everbridge as eb_module
@@ -10302,6 +10305,35 @@ async def send_followup_notification(
                 type(e).__name__, event_id, followup_nid,
             )
 
+    # ---- Step 9: Stop the original callout page (ops#915, opt-in) ----------
+    # AFTER the send: the follow-up read the original's replies to choose its
+    # recipients, and a failed stop must never block the stand-down message.
+    # Allowlist-only like this handler, NOT /close-incident-polling's ownership
+    # gate: the Duty Officer calling a stand-down is often not the dispatcher
+    # who sent the callout. Both halves are best-effort inside the helper.
+    original_page = None
+    if stop_original:
+        loop = asyncio.get_running_loop()
+        original_page = await loop.run_in_executor(
+            None,
+            lambda: stop_original_page(
+                set_manual_stop=lambda: db.collection("incidents").document(
+                    event_id
+                ).update({"manual_stop_requested": True}),
+                end_notification=functools.partial(
+                    eb_module.end_notification,
+                    org_id=_EVERBRIDGE_ORG_ID,
+                    notification_id=str(original_nid),
+                ),
+            ),
+        )
+        logger.info(
+            "Follow-up stopped the original page: event_id=%s nid=%s by=%s "
+            "polling=%s everbridge=%s",
+            event_id, original_nid, user_email,
+            original_page["polling"], original_page["everbridge"],
+        )
+
     # PII discipline: counts and ids only. No names, no contact ids, no message
     # text — the body is dispatcher-authored free text and may name the subject.
     logger.info(
@@ -10326,6 +10358,8 @@ async def send_followup_notification(
         # Everbridge send is what matters; this is a courtesy, so a False here
         # is information, not an error.
         "slack_courtesy_posted":  slack_courtesy_posted,
+        # ops#915: None when not requested, else {"polling", "everbridge"}.
+        "original_page":          original_page,
         "characters_used":        prepared["budget"]["used"],
         "monitor_url":            eb_module.monitor_active_url(str(followup_nid)),
     }

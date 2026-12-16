@@ -24,7 +24,7 @@ The actual Firestore reads/writes live in main.py /Task 1.10. This
 module is the data-shape contract.
 """
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 # ---------------------------------------------------------------------------
 # Mode-dependent constants (design Section 3, with Item 2 amendment)
@@ -315,6 +315,36 @@ def followup_tombstone_is_dead(
         return False
     return age > stall_seconds
 
+
+
+def stop_original_page(
+    *,
+    set_manual_stop: Callable[[], None],
+    end_notification: Callable[[], bool],
+) -> dict:
+    """Stop the original callout page after a stand-down follow-up (ops#915).
+
+    Lives here rather than in main.py so it is executable under pytest (see
+    followup_tombstone_is_dead). Both halves are ALWAYS attempted and each is
+    best-effort, because each still helps without the other: manual_stop stops
+    Turbo adding late YES replies to Slack and D4H, and end_notification stops
+    Everbridge accepting them. Polling first, matching /close-incident-polling.
+
+    `end_notification` returning False means a 404 OR a gateway error page, so it
+    is reported as "unconfirmed", never "stopped". Values only, no exception
+    text: the result goes back to the browser.
+    """
+    out: dict = {}
+    try:
+        set_manual_stop()
+        out["polling"] = "stopped"
+    except Exception:
+        out["polling"] = "failed"
+    try:
+        out["everbridge"] = "stopped" if end_notification() else "unconfirmed"
+    except Exception:
+        out["everbridge"] = "failed"
+    return out
 
 def stop_incident(doc: dict, reason: str) -> dict:
     """Mark an incident stopped in-place + set the Firestore TTL field.
