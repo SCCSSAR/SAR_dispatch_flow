@@ -357,11 +357,18 @@ class TestFollowupHandlerPrivacy:
         assert "notif_title" not in joined
 
     def test_response_body_carries_counts_not_contact_ids(self):
-        code = _handler_code()
-        ret = code[code.index("return {"):]
-        assert "recipient_count" in ret
-        assert "followup_contact_ids" not in ret
-        assert "recipients\"" not in ret
+        # Every returned body (the stop-only reply included), not just the first.
+        import ast
+        tree = ast.parse(_main_src())
+        h = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)
+                 and n.name == "send_followup_notification")
+        rets = [ast.unparse(n.value) for n in ast.walk(h)
+                if isinstance(n, ast.Return) and isinstance(n.value, ast.Dict)]
+        assert len(rets) == 2
+        for ret in rets:
+            assert "followup_contact_ids" not in ret
+            assert "'recipients'" not in ret and "recipients," not in ret
+        assert any("recipient_count" in r for r in rets)
 
 
 class TestFollowupIdempotencyKey:
@@ -741,3 +748,324 @@ class TestFollowupSlackCourtesyPost:
             "automatically — otherwise the #663 courtesy post is invisible to "
             "the person sending it"
         )
+
+
+# ---------------------------------------------------------------------------
+# ops#915 (Bill, 2026-12-16): an option on Send follow-up to stop the original
+# callout page at a stand-down. The follow-up is sent FIRST (it reads the
+# original's replies to pick its recipients), then the original is stopped:
+# Turbo's polling via manual_stop_requested, and Everbridge via
+# end_notification. Both halves are best-effort and both are always attempted.
+# ---------------------------------------------------------------------------
+
+import ast  # noqa: E402
+import json  # noqa: E402
+import re  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+
+from backend import incidents as _incidents  # noqa: E402
+
+
+class TestStopOriginalPage:
+    """Executes incidents.stop_original_page, the logic the handler calls."""
+
+    @staticmethod
+    def _run(end_result=True, end_raises=None, manual_raises=None):
+        calls = []
+
+        def set_manual_stop():
+            calls.append("polling")
+            if manual_raises:
+                raise manual_raises
+
+        def end_notification():
+            calls.append("everbridge")
+            if end_raises:
+                raise end_raises
+            return end_result
+
+        out = _incidents.stop_original_page(
+            set_manual_stop=set_manual_stop, end_notification=end_notification,
+        )
+        return out, calls
+
+    def test_both_halves_stop(self):
+        out, calls = self._run()
+        assert out == {"polling": "stopped", "everbridge": "stopped"}
+        assert calls == ["polling", "everbridge"]
+
+    def test_everbridge_false_is_unconfirmed_not_stopped(self):
+        # end_notification returns False on a 404 OR a gateway error page, so
+        # False cannot be reported to the dispatcher as "stopped".
+        out, _ = self._run(end_result=False)
+        assert out["everbridge"] == "unconfirmed"
+
+    def test_everbridge_failure_still_stops_polling(self):
+        out, calls = self._run(end_raises=RuntimeError("eb down"))
+        assert out == {"polling": "stopped", "everbridge": "failed"}
+        assert calls == ["polling", "everbridge"]
+
+    def test_polling_failure_still_stops_everbridge(self):
+        out, calls = self._run(manual_raises=RuntimeError("firestore down"))
+        assert out == {"polling": "failed", "everbridge": "stopped"}
+        assert calls == ["polling", "everbridge"]
+
+    def test_result_carries_no_exception_text(self):
+        # The result is returned to the browser; exception text can carry ids.
+        out, _ = self._run(end_raises=RuntimeError("secret nid 7000"),
+                           manual_raises=RuntimeError("secret doc"))
+        assert out == {"polling": "failed", "everbridge": "failed"}
+
+
+def _handler_ast():
+    tree = ast.parse(_main_src())
+    return next(n for n in ast.walk(tree)
+                if isinstance(n, ast.AsyncFunctionDef)
+                and n.name == "send_followup_notification")
+
+
+def _calls_named(node, name):
+    return [c for c in ast.walk(node) if isinstance(c, ast.Call) and (
+        (isinstance(c.func, ast.Name) and c.func.id == name)
+        or (isinstance(c.func, ast.Attribute) and c.func.attr == name))]
+
+
+def _module_fn(name):
+    tree = ast.parse(_main_src())
+    return next(n for n in tree.body
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
+
+
+class TestStopOnlyResendDecision:
+    """Executes incidents.followup_resend_is_stop_only (Aikido, PR #139): the
+    same message resent with the box ticked, after the follow-up already went
+    out, runs ONLY the stop. Anything else keeps the existing behaviour."""
+
+    @pytest.mark.parametrize("doc, stop, expected", [
+        ({"status": "sent"}, True, True),
+        ({"status": "sent"}, False, False),     # plain duplicate: still 409
+        ({"status": "sending"}, True, False),   # live double-click: still 409
+        ({"status": "failed"}, True, False),    # never went out: resend it
+        (None, True, False),                    # unreadable tombstone: 409
+        ({}, True, False),
+    ])
+    def test_decision(self, doc, stop, expected):
+        assert _incidents.followup_resend_is_stop_only(doc, stop_original=stop) is expected
+
+
+class TestFollowupStopWiring:
+    def test_flag_must_be_literal_true(self):
+        # A string "false" is truthy; only JSON true may stop a live page.
+        h = _handler_ast()
+        assigns = [n for n in ast.walk(h) if isinstance(n, ast.Assign)
+                   and any(isinstance(t, ast.Name) and t.id == "stop_original"
+                           for t in n.targets)]
+        assert len(assigns) == 1
+        v = assigns[0].value
+        assert isinstance(v, ast.Compare) and isinstance(v.ops[0], ast.Is)
+        assert isinstance(v.comparators[0], ast.Constant) and v.comparators[0].value is True
+        assert ast.unparse(v.left) == "payload.get('stop_original')"
+
+    @staticmethod
+    def _stop_calls(h):
+        return _calls_named(h, "_stop_original_callout_page")
+
+    def test_the_handler_stops_in_exactly_two_places(self):
+        h = _handler_ast()
+        assert len(self._stop_calls(h)) == 2
+        assert not _calls_named(h, "stop_original_page"), (
+            "the handler must go through _stop_original_callout_page")
+
+    def test_step9_stop_runs_only_when_asked_and_after_the_send(self):
+        # The follow-up reads the original's replies to choose recipients, and a
+        # failed stop must never block the stand-down message itself.
+        h = _handler_ast()
+        guards = [n for n in ast.walk(h) if isinstance(n, ast.If)
+                  and ast.unparse(n.test) == "stop_original"]
+        assert len(guards) == 1
+        inside = [c for c in self._stop_calls(guards[0])]
+        assert len(inside) == 1
+        stop = inside[0].lineno
+        assert _calls_named(h, "send_followup_notification_live")[0].lineno < stop
+        persist = [c for c in _calls_named(h, "_patch_incident_doc_best_effort")
+                   if "followup_notification_ids" in ast.unparse(c)]
+        assert persist and persist[0].lineno < stop
+
+    @staticmethod
+    def _stop_only_branch(h):
+        ifs = [n for n in h.body if isinstance(n, ast.If)
+               and _calls_named(n.test, "followup_resend_is_stop_only")]
+        assert len(ifs) == 1, "stop-only branch must sit at the top level of the handler"
+        return ifs[0]
+
+    def test_stop_only_branch_awaits_the_stop_and_returns(self):
+        branch = self._stop_only_branch(_handler_ast())
+        decision = _calls_named(branch.test, "followup_resend_is_stop_only")[0]
+        kw = {k.arg: ast.unparse(k.value) for k in decision.keywords}
+        assert kw == {"stop_original": "stop_original"}
+        assert ast.unparse(decision.args[0]) == "_read_followup_tombstone(followup_key)"
+        stops = self._stop_calls(branch)
+        assert len(stops) == 1
+        assert any(isinstance(a, ast.Await) and a.value is stops[0] for a in ast.walk(branch))
+        assert isinstance(branch.body[-1], ast.Return)
+        ret = branch.body[-1].value
+        pairs = {k.value: ast.unparse(v) for k, v in zip(ret.keys, ret.values)}
+        assert pairs.get("stop_only") == "True"
+        assert pairs.get("original_page") == "original_page"
+
+    def test_stop_only_branch_runs_before_anything_that_can_refuse_it(self):
+        # Aikido PR #139 (second finding): a failed live read (502), an empty
+        # roster (422), safe-mode routing (422) or the double-click guard (409)
+        # must not block a stop. Only the message itself is validated first.
+        h = _handler_ast()
+        line = self._stop_only_branch(h).lineno
+        for later in ("fetch_notification_raw", "partition_contacts_for_followup",
+                      "_route_send", "create", "_followup_tombstone_is_dead",
+                      "send_followup_notification_live"):
+            calls = _calls_named(h, later)
+            assert calls and all(c.lineno > line for c in calls), later
+        keys = [n for n in ast.walk(h) if isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "followup_key" for t in n.targets)]
+        assert len(keys) == 1 and keys[0].lineno < line
+        body = [n for n in ast.walk(h) if isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "notif_body" for t in n.targets)]
+        assert body and body[0].lineno < keys[0].lineno
+
+    def test_stop_only_branch_never_sends(self):
+        branch = self._stop_only_branch(_handler_ast())
+        assert not _calls_named(branch, "send_followup_notification_live")
+        assert not _calls_named(branch, "create")
+
+    def test_outcome_is_returned_to_the_dispatcher(self):
+        h = _handler_ast()
+        ret = [n for n in ast.walk(h) if isinstance(n, ast.Return)
+               and isinstance(n.value, ast.Dict)][-1]
+        pairs = {k.value: ast.unparse(v) for k, v in zip(ret.value.keys, ret.value.values)
+                 if isinstance(k, ast.Constant)}
+        assert pairs.get("original_page") == "original_page"
+
+
+class TestStopOriginalCalloutPageHelper:
+    """main._stop_original_callout_page: the one place the handler stops."""
+
+    def test_everbridge_half_targets_the_original_notification(self):
+        fn = _module_fn("_stop_original_callout_page")
+        stop = _calls_named(fn, "stop_original_page")
+        assert len(stop) == 1
+        assert sorted(k.arg for k in stop[0].keywords) == ["end_notification", "set_manual_stop"]
+        end = next(k.value for k in stop[0].keywords if k.arg == "end_notification")
+        assert ast.unparse(end.args[0]) == "eb_module.end_notification"
+        kw = {k.arg: ast.unparse(k.value) for k in end.keywords}
+        assert kw == {"org_id": "_EVERBRIDGE_ORG_ID", "notification_id": "str(original_nid)"}
+
+    def test_polling_half_sets_manual_stop_on_this_incident(self):
+        fn = _module_fn("_stop_original_callout_page")
+        updates = [c for c in _calls_named(fn, "update")
+                   if "manual_stop_requested" in ast.unparse(c)]
+        assert len(updates) == 1
+        assert ast.unparse(updates[0].args[0]) == "{'manual_stop_requested': True}"
+        assert "collection('incidents').document(event_id)" in ast.unparse(updates[0].func)
+
+    def test_stop_runs_off_the_event_loop_and_is_awaited(self):
+        # Firestore .update and httpx in end_notification both block. A wrong
+        # keyword would raise outside the helper's try blocks.
+        fn = _module_fn("_stop_original_callout_page")
+        assert isinstance(fn, ast.AsyncFunctionDef)
+        stop = _calls_named(fn, "stop_original_page")[0]
+        awaited = [a for a in ast.walk(fn) if isinstance(a, ast.Await)
+                   and isinstance(a.value, ast.Call)
+                   and ast.unparse(a.value.func) == "loop.run_in_executor"
+                   and any(isinstance(arg, ast.Lambda) and arg.body is stop
+                           for arg in a.value.args)]
+        assert len(awaited) == 1
+
+    def test_both_handler_calls_pass_this_incident_and_the_original_id(self):
+        h = _handler_ast()
+        for c in _calls_named(h, "_stop_original_callout_page"):
+            kw = {k.arg: ast.unparse(k.value) for k in c.keywords}
+            assert kw.get("event_id") == "event_id"
+            assert kw.get("original_nid") == "original_nid"
+
+
+def _index_html():
+    return (Path(__file__).parent.parent / "frontend" / "index.html").read_text(encoding="utf-8")
+
+
+class TestFollowupStopCheckbox:
+    def test_checkbox_exists_and_starts_unchecked(self):
+        # Not every follow-up is a stand-down: "more searchers needed" must not
+        # stop the page, so the default is OFF.
+        m = re.search(r"<input[^>]*id=\"followup-stop-original\"[^>]*>", _index_html())
+        assert m, "checkbox missing"
+        assert 'type="checkbox"' in m.group(0)
+        assert "checked" not in m.group(0).replace("type=\"checkbox\"", "")
+
+    def test_request_sends_the_checkbox_state(self):
+        src = _index_html()
+        body = re.search(r"body: JSON\.stringify\(\{[^}]*\}\)", src[src.index("send-followup-notification"):])
+        assert body and "stop_original: stopEl.checked" in body.group(0)
+
+    def test_checkbox_is_cleared_for_a_new_incident_and_after_a_send(self):
+        src = _index_html()
+        reset = re.search(r"function _followupResetForNewIncident\(\) \{.*?\n  \}", src, re.S).group(0)
+        assert "stopEl.checked = false" in reset
+        marker = "const stop = _followupStopOutcome(data.original_page);"
+        assert marker in src, "success branch of the click handler not found"
+        click = src[src.index(marker):]
+        click = click[:click.index("} catch (err)")]
+        assert "stopEl.checked = false" in click
+
+    def test_checkbox_survives_a_failed_send(self):
+        # On an error the dispatcher retries with the same intent, so the box
+        # stays ticked: it is cleared in exactly the two places above.
+        assert _index_html().count("stopEl.checked = false") == 2
+
+    def test_a_stop_only_reply_is_not_reported_as_a_second_send(self):
+        src = _index_html()
+        click = src[src.index("const stop = _followupStopOutcome(data.original_page);"):]
+        click = click[:click.index("} catch (err)")]
+        branch = re.search(r"if \(data\.stop_only\) \{(.*?)\n        \} else \{(.*?)\n        \}\n",
+                           click, re.S)
+        assert branch, "stop_only branch not found"
+        stop_only, normal = branch.group(1), branch.group(2)
+        assert "was already sent, so it was not sent again" in stop_only
+        assert "Follow-up notification sent" not in stop_only
+        assert "_insertEventLogEntries(_ta.value, [stop.log])" in stop_only
+        assert "Follow-up notification sent" in normal
+
+    def test_outcome_reaches_the_status_and_the_event_log(self):
+        src = _index_html()
+        assert "const stop = _followupStopOutcome(data.original_page);" in src
+        assert '+ (stop ? stop.note : ""),' in src
+        assert 'stop && !stop.ok ? "is-error" : "is-success"' in src
+        assert "if (stop) entries.push(stop.log);" in src
+        assert "_insertEventLogEntries(_ta.value, entries)" in src
+
+    @staticmethod
+    def _outcome(op):
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not available")
+        fn = re.search(r"^  function _followupStopOutcome\(.*?\n  \}$", _index_html(), re.M | re.S)
+        assert fn, "_followupStopOutcome not found"
+        out = subprocess.run(
+            [node, "-e", fn.group(0) + f"\nconsole.log(JSON.stringify(_followupStopOutcome({json.dumps(op)})));"],
+            capture_output=True, text=True, timeout=30)
+        assert out.returncode == 0, out.stderr
+        return json.loads(out.stdout)
+
+    def test_not_requested_says_nothing(self):
+        assert self._outcome(None) is None
+
+    def test_stopped_is_reported_and_logged(self):
+        o = self._outcome({"everbridge": "stopped", "polling": "stopped"})
+        assert o["ok"] is True
+        assert o["log"] == "Original callout page stopped in Everbridge"
+
+    @pytest.mark.parametrize("eb", ["unconfirmed", "failed", None])
+    def test_anything_else_tells_them_to_stop_it_by_hand(self, eb):
+        o = self._outcome({"everbridge": eb, "polling": "stopped"})
+        assert o["ok"] is False
+        assert "stop it in Everbridge" in o["note"]
+        assert o["log"].startswith("WARNING:")

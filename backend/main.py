@@ -73,6 +73,8 @@ from gdocs import create_incident_doc
 # "^from incidents import new_skeleton_incident_doc" (PR-G.LOW item 4).
 from incidents import new_skeleton_incident_doc
 from incidents import followup_tombstone_is_dead
+from incidents import stop_original_page
+from incidents import followup_resend_is_stop_only
 from image_validation import validate_jpeg_bytes, validate_jpeg_upload
 from rate_limit import check_rate_limits
 from secret_health import get_all_token_health
@@ -10074,6 +10076,8 @@ async def send_followup_notification(
         raise HTTPException(status_code=400, detail="Missing title")
     if not raw_body:
         raise HTTPException(status_code=400, detail="Missing body")
+    # ops#915: opt-in. Only JSON true counts; a string "false" is truthy.
+    stop_original = payload.get("stop_original") is True
 
     await check_rate_limits(dispatcher.get("email", ""))
     import everbridge as eb_module
@@ -10124,6 +10128,27 @@ async def send_followup_notification(
             ),
         )
     notif_body = prepared["text"]
+    followup_key = _followup_idempotency_key(event_id, notif_title, notif_body)
+
+    # ---- Step 2b: Stop-only resend (ops#915, Aikido PR #139) ----------------
+    # The same message resent with "stop the original page" ticked, after it
+    # already went out (sent without the box, or the stop did not confirm).
+    # Run ONLY the stop; the follow-up is never sent twice. BEFORE Step 3: a
+    # stop must not be refused because the live reply read failed or nobody
+    # is left to message, and safe-mode routing governs sends, not stops.
+    if followup_resend_is_stop_only(
+        _read_followup_tombstone(followup_key), stop_original=stop_original
+    ):
+        original_page = await _stop_original_callout_page(
+            db=db, eb_module=eb_module, event_id=event_id,
+            original_nid=original_nid, user_email=user_email,
+        )
+        return {
+            "status":        "ok",
+            "event_id":      event_id,
+            "stop_only":     True,
+            "original_page": original_page,
+        }
 
     # ---- Step 3: Derive the recipient set from live Everbridge state -------
     # Fresh read rather than the Firestore cache (§3.2): this is a one-shot
@@ -10182,8 +10207,8 @@ async def send_followup_notification(
 
     # ---- Step 5: Atomic double-click guard (Cluster B) ---------------------
     # BEFORE the point of no return. Keyed on content so a genuine second
-    # correction is allowed while a double-click is not.
-    followup_key = _followup_idempotency_key(event_id, notif_title, notif_body)
+    # correction is allowed while a double-click is not. (followup_key is
+    # computed at Step 2b.)
     try:
         db.collection("followup_sends").document(followup_key).create({
             "event_id":         event_id,
@@ -10302,6 +10327,19 @@ async def send_followup_notification(
                 type(e).__name__, event_id, followup_nid,
             )
 
+    # ---- Step 9: Stop the original callout page (ops#915, opt-in) ----------
+    # AFTER the send: the follow-up read the original's replies to choose its
+    # recipients, and a failed stop must never block the stand-down message.
+    # Allowlist-only like this handler, NOT /close-incident-polling's ownership
+    # gate: the Duty Officer calling a stand-down is often not the dispatcher
+    # who sent the callout. Both halves are best-effort inside the helper.
+    original_page = None
+    if stop_original:
+        original_page = await _stop_original_callout_page(
+            db=db, eb_module=eb_module, event_id=event_id,
+            original_nid=original_nid, user_email=user_email,
+        )
+
     # PII discipline: counts and ids only. No names, no contact ids, no message
     # text — the body is dispatcher-authored free text and may name the subject.
     logger.info(
@@ -10326,9 +10364,54 @@ async def send_followup_notification(
         # Everbridge send is what matters; this is a courtesy, so a False here
         # is information, not an error.
         "slack_courtesy_posted":  slack_courtesy_posted,
+        # ops#915: None when not requested, else {"polling", "everbridge"}.
+        "original_page":          original_page,
         "characters_used":        prepared["budget"]["used"],
         "monitor_url":            eb_module.monitor_active_url(str(followup_nid)),
     }
+
+
+def _read_followup_tombstone(key: str) -> dict | None:
+    """The follow-up tombstone, or None if missing or unreadable (which keeps
+    the existing 409: a stop-only resend needs a positively "sent" record)."""
+    try:
+        snap = _get_eb_slack_db().collection("followup_sends").document(key).get()
+        return snap.to_dict() if snap.exists else None
+    except Exception as e:
+        logger.warning(
+            "Follow-up tombstone read failed (%s) — not treating as stop-only",
+            type(e).__name__,
+        )
+        return None
+
+
+async def _stop_original_callout_page(
+    *, db, eb_module, event_id: str, original_nid, user_email: str,
+) -> dict:
+    """Stop the ORIGINAL callout page for an incident (ops#915). Both halves
+    block (Firestore .update, httpx in end_notification), so they run in the
+    executor; incidents.stop_original_page catches each half's failure."""
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(
+        None,
+        lambda: stop_original_page(
+            set_manual_stop=lambda: db.collection("incidents").document(
+                event_id
+            ).update({"manual_stop_requested": True}),
+            end_notification=functools.partial(
+                eb_module.end_notification,
+                org_id=_EVERBRIDGE_ORG_ID,
+                notification_id=str(original_nid),
+            ),
+        ),
+    )
+    logger.info(
+        "Follow-up stopped the original page: event_id=%s nid=%s by=%s "
+        "polling=%s everbridge=%s",
+        event_id, original_nid, user_email,
+        result["polling"], result["everbridge"],
+    )
+    return result
 
 
 def _followup_tombstone_is_dead(key: str) -> bool:

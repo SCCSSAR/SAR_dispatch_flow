@@ -410,6 +410,12 @@
       color: #8fa0bd;
       margin: 0.55rem 0 0.2rem 0;
     }
+    #followup-panel .followup-check {
+      display: block;
+      font-size: 0.8rem;
+      color: #c8d2e3;
+      margin: 0.55rem 0;
+    }
     /* Character counter. Colour is the whole point — the dispatcher must be able
        to tell "fine" from "about to be refused" without reading the number. */
     #followup-counter {
@@ -1232,6 +1238,14 @@
              with the computed limit by TestFollowupCounterMirrorsBackend. -->
         <div id="followup-counter" class="is-ok" aria-live="polite">0 / 99</div>
         <div id="followup-warn" role="status"></div>
+
+        <!-- ops#915: off by default, because not every follow-up is a
+             stand-down ("more searchers needed" must not stop the page). -->
+        <label class="followup-check">
+          <input type="checkbox" id="followup-stop-original">
+          Stand-down: also stop the original callout page. Everbridge stops
+          taking replies and Turbo stops adding responders.
+        </label>
 
         <button id="followup-send-btn" type="button" disabled>
           Send Follow-Up
@@ -5517,6 +5531,8 @@
     const bodyEl  = document.getElementById("followup-body-input");
     const status  = document.getElementById("followup-status");
     const warn    = document.getElementById("followup-warn");
+    const stopEl  = document.getElementById("followup-stop-original");
+    if (stopEl) stopEl.checked = false;
     if (panel) {
       panel.style.display = "none";
       panel.open = false;          // next reveal starts collapsed
@@ -5526,6 +5542,26 @@
     if (status)  status.style.display = "none";
     if (warn)    warn.style.display = "none";
     _followupUpdateCounter();       // resets the counter AND re-disables the button
+  }
+
+  // ops#915: what to tell the dispatcher about the original callout page.
+  // null when the stop was not asked for. Only an Everbridge "stopped" counts:
+  // "unconfirmed" covers a gateway error page, and the poller stops by itself
+  // once Everbridge reports the page Stopped.
+  function _followupStopOutcome(op) {
+    if (!op) return null;
+    if (op.everbridge === "stopped") {
+      return {
+        ok: true,
+        note: " The original callout page is stopped.",
+        log: "Original callout page stopped in Everbridge",
+      };
+    }
+    return {
+      ok: false,
+      note: " The original callout page could not be confirmed stopped: stop it in Everbridge.",
+      log: "WARNING: original callout page not confirmed stopped; stop it in Everbridge",
+    };
   }
 
   function _followupShowStatus(message, level) {
@@ -5540,7 +5576,8 @@
     const bodyEl  = document.getElementById("followup-body-input");
     const titleEl = document.getElementById("followup-title-input");
     const btn     = document.getElementById("followup-send-btn");
-    if (!bodyEl || !titleEl || !btn) return;
+    const stopEl  = document.getElementById("followup-stop-original");
+    if (!bodyEl || !titleEl || !btn || !stopEl) return;
 
     bodyEl.addEventListener("input", _followupUpdateCounter);
     titleEl.addEventListener("input", _followupUpdateCounter);
@@ -5568,7 +5605,7 @@
               "Authorization": `Bearer ${idToken}`,
               "X-OIDC-Nonce": _oidcNonce,
             },
-            body: JSON.stringify({ title: titleEl.value, body: bodyEl.value }),
+            body: JSON.stringify({ title: titleEl.value, body: bodyEl.value, stop_original: stopEl.checked }),
           }
         );
         const data = await resp.json().catch(() => ({}));
@@ -5579,29 +5616,47 @@
           return;
         }
 
-        // The Slack copy is a courtesy — say so plainly if it did not land,
-        // without implying the Everbridge send failed. It did not.
-        const slackNote = data.slack_courtesy_posted === false
-          ? " (Slack channel copy did not post — the Everbridge message still went out.)"
-          : "";
-        _followupShowStatus(
-          `Follow-up sent to ${data.recipient_count} responder(s) — `
-          + `${data.affirmative_count} who replied YES, `
-          + `${data.not_yet_replied_count} who had not replied. `
-          + `${data.excluded_declined} decliner(s) excluded.`
-          + slackNote,
-          "is-success"
-        );
+        const stop = _followupStopOutcome(data.original_page);
         const _ta = document.getElementById("result-text");
-        if (_ta) {
-          _ta.value = _insertEventLogEntries(_ta.value, [
-            `Follow-up notification sent to ${data.recipient_count} responder(s)`,
-          ]);
+        if (data.stop_only) {
+          // ops#915: this exact message already went out, so the server ran
+          // only the stop. Do not log a second send.
+          _followupShowStatus(
+            "This follow-up was already sent, so it was not sent again."
+            + (stop ? stop.note : ""),
+            stop && !stop.ok ? "is-error" : "is-success"
+          );
+          if (_ta && stop) {
+            _ta.value = _insertEventLogEntries(_ta.value, [stop.log]);
+          }
+        } else {
+          // The Slack copy is a courtesy — say so plainly if it did not land,
+          // without implying the Everbridge send failed. It did not.
+          const slackNote = data.slack_courtesy_posted === false
+            ? " (Slack channel copy did not post — the Everbridge message still went out.)"
+            : "";
+          _followupShowStatus(
+            `Follow-up sent to ${data.recipient_count} responder(s) — `
+            + `${data.affirmative_count} who replied YES, `
+            + `${data.not_yet_replied_count} who had not replied. `
+            + `${data.excluded_declined} decliner(s) excluded.`
+            + slackNote
+            + (stop ? stop.note : ""),
+            stop && !stop.ok ? "is-error" : "is-success"
+          );
+          if (_ta) {
+            const entries = [
+              `Follow-up notification sent to ${data.recipient_count} responder(s)`,
+            ];
+            if (stop) entries.push(stop.log);
+            _ta.value = _insertEventLogEntries(_ta.value, entries);
+          }
         }
         // Clear so a second follow-up starts from a blank slate, same as the
         // first (§3.3) — and so the sent text cannot be re-sent by a stray click.
         titleEl.value = "";
         bodyEl.value  = "";
+        stopEl.checked = false;
         btn.textContent = original;
         _followupUpdateCounter();
       } catch (err) {
