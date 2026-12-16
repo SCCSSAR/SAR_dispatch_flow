@@ -877,8 +877,31 @@ class TestFollowupStopWiring:
         h = _handler_ast()
         ret = [n for n in ast.walk(h) if isinstance(n, ast.Return)
                and isinstance(n.value, ast.Dict)][-1]
-        keys = [k.value for k in ret.value.keys if isinstance(k, ast.Constant)]
-        assert "original_page" in keys
+        pairs = {k.value: ast.unparse(v) for k, v in zip(ret.value.keys, ret.value.values)
+                 if isinstance(k, ast.Constant)}
+        assert pairs.get("original_page") == "original_page"
+
+    def test_stop_call_wiring(self):
+        # A wrong keyword raises TypeError inside the executor, OUTSIDE the
+        # helper's try blocks, and would 500 a follow-up that already went out.
+        h = _handler_ast()
+        stop = _calls_named(h, "stop_original_page")[0]
+        assert sorted(k.arg for k in stop.keywords) == ["end_notification", "set_manual_stop"]
+        end = next(k.value for k in stop.keywords if k.arg == "end_notification")
+        assert ast.unparse(end.args[0]) == "eb_module.end_notification"
+        kw = {k.arg: ast.unparse(k.value) for k in end.keywords}
+        assert kw == {"org_id": "_EVERBRIDGE_ORG_ID", "notification_id": "str(original_nid)"}
+
+    def test_stop_runs_off_the_event_loop_and_is_awaited(self):
+        # Firestore .update and httpx in end_notification both block.
+        h = _handler_ast()
+        stop = _calls_named(h, "stop_original_page")[0]
+        awaited = [a for a in ast.walk(h) if isinstance(a, ast.Await)
+                   and isinstance(a.value, ast.Call)
+                   and ast.unparse(a.value.func) == "loop.run_in_executor"
+                   and any(isinstance(arg, ast.Lambda) and arg.body is stop
+                           for arg in a.value.args)]
+        assert len(awaited) == 1
 
 
 def _index_html():
@@ -903,9 +926,24 @@ class TestFollowupStopCheckbox:
         src = _index_html()
         reset = re.search(r"function _followupResetForNewIncident\(\) \{.*?\n  \}", src, re.S).group(0)
         assert "stopEl.checked = false" in reset
-        click = src[src.index("_followupShowStatus(\n          `Follow-up sent"):]
+        marker = "_followupShowStatus(\n          `Follow-up sent"
+        assert marker in src, "success branch of the click handler not found"
+        click = src[src.index(marker):]
         click = click[:click.index("} catch (err)")]
         assert "stopEl.checked = false" in click
+
+    def test_checkbox_survives_a_failed_send(self):
+        # On an error the dispatcher retries with the same intent, so the box
+        # stays ticked: it is cleared in exactly the two places above.
+        assert _index_html().count("stopEl.checked = false") == 2
+
+    def test_outcome_reaches_the_status_and_the_event_log(self):
+        src = _index_html()
+        assert "const stop = _followupStopOutcome(data.original_page);" in src
+        assert '+ (stop ? stop.note : ""),' in src
+        assert 'stop && !stop.ok ? "is-error" : "is-success"' in src
+        assert "if (stop) entries.push(stop.log);" in src
+        assert "_insertEventLogEntries(_ta.value, entries)" in src
 
     @staticmethod
     def _outcome(op):
