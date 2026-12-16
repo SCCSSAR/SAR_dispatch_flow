@@ -183,7 +183,7 @@ def _build_send_notification_payload(
                 "accountId": 0, "resourceBundleId": 0, "organizationId": 0,
                 "id": 0, "createdId": 0, "lastModifiedId": 0,
             }],
-            "duration": 1,
+            "duration": 2,
             "durationTimeUnit": "HOURS",
             "contactCycles": 2,
             "cycleInterval": 2,

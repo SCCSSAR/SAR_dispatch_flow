@@ -53,13 +53,11 @@ class TestTimingConstants:
         # Hard cap matches the longest realistic SCCSSAR callout duration.
         assert HARD_CAP_S == 4 * 60 * 60
 
-    def test_idle_60_minutes(self):
-        # Stop after 60min with no new YES — prevents an open-ended chain
-        # when an incident effectively concludes but Everbridge hasn't
-        # expired the notification yet. 60min matches the team's
-        # stand-down policy; 30min was found too aggressive after the
-        # 2026-05-07 SJSU live incident review.
-        assert IDLE_S == 60 * 60
+    def test_idle_2_hours(self):
+        # Stop after 2h with no new YES. Matches Everbridge's 2-hour reply
+        # window and the team's stand-down policy (ops#914, Bill 2026-12-16;
+        # was 60 min, and 30 min before the 2026-05-07 SJSU review).
+        assert IDLE_S == 2 * 60 * 60
 
     def test_ttl_after_close_24_hours(self):
         # The Terraform google_firestore_field.incidents_ttl resource

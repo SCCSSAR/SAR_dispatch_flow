@@ -195,7 +195,7 @@ class TestStandardTypePayloadDelta:
         bs = _payload(eb.NOTIFICATION_TYPE_STANDARD)["broadcastSettings"]
         assert bs["confirm"] is True
         assert bs["contactCycles"] == 2
-        assert bs["duration"] == 1
+        assert bs["duration"] == 2
         assert bs["durationTimeUnit"] == "HOURS"
 
     def test_broadcast_settings_differ_from_polling_in_exactly_two_ways(self):
@@ -844,3 +844,58 @@ class TestSendFollowupSignature:
     def test_wrapper_forces_empty_group_ids_in_the_payload(self):
         p = _payload(eb.NOTIFICATION_TYPE_STANDARD, target_group_ids=[])
         assert p["broadcastContacts"]["groupIds"] == []
+
+
+# ---------------------------------------------------------------------------
+# ops#914 (Bill, 2026-12-16): replies are accepted for 2 hours, and nobody is
+# contacted again in the extra hour. Two cycles across every method in the first
+# minutes is enough notice; the window only waits longer for an answer. Read
+# off the REAL builder, which the callout, the follow-up and the safe-mode
+# template all share.
+# ---------------------------------------------------------------------------
+
+import ast  # noqa: E402
+
+_ALL_SENDS = {
+    "callout": lambda: _payload(eb.NOTIFICATION_TYPE_POLLING),
+    "follow-up": lambda: _payload(eb.NOTIFICATION_TYPE_STANDARD),
+    "safe-mode template": lambda: eb._build_template_payload(
+        org_id="700000000000026", event_id="7000000000000019",
+        event_name="2026-07-24 SCPD Moreland 1158", title="SOSAR - test",
+        body="body text", target_contact_ids=["700000000000027"],
+        target_group_ids=[], category_id=7000000000000003,
+    ),
+}
+
+
+def _main_module_constant(name: str) -> int:
+    """Evaluate a module-level `name = <expr>` assignment in main.py."""
+    path = Path(__file__).parent / "main.py"
+    tree = ast.parse(path.read_text())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == name for t in node.targets
+        ):
+            return eval(compile(ast.Expression(node.value), str(path), "eval"), {})
+    raise AssertionError(f"main.py has no module-level {name} assignment")
+
+
+class TestResponseWindowTwoHours:
+    @pytest.mark.parametrize("send", sorted(_ALL_SENDS))
+    def test_replies_accepted_for_two_hours(self, send):
+        bs = _ALL_SENDS[send]()["broadcastSettings"]
+        assert (bs["duration"], bs["durationTimeUnit"]) == (2, "HOURS")
+
+    @pytest.mark.parametrize("send", sorted(_ALL_SENDS))
+    def test_no_retries_added_for_the_extra_hour(self, send):
+        bs = _ALL_SENDS[send]()["broadcastSettings"]
+        assert (
+            bs["contactCycles"], bs["cycleInterval"], bs["deliveryMethodInterval"]
+        ) == (2, 2, 1)
+
+    def test_polling_outlasts_the_reply_window(self):
+        # A YES Everbridge accepts after Turbo's idle stop never reaches Slack
+        # or D4H. The idle stop the poller actually uses is main.py's copy.
+        bs = _payload(eb.NOTIFICATION_TYPE_POLLING)["broadcastSettings"]
+        assert bs["durationTimeUnit"] == "HOURS"
+        assert _main_module_constant("_IDLE_S") >= bs["duration"] * 60 * 60

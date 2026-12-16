@@ -38,7 +38,7 @@ import pytest
 
 _GOOGLE_OIDC_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
 _HARD_CAP_S = 4 * 60 * 60
-_IDLE_S     = 60 * 60
+_IDLE_S     = 2 * 60 * 60
 
 
 def _check_oidc_claims(
@@ -444,7 +444,7 @@ class TestCheckStopConditionsManualClose:
         # explicit dispatcher action).
         result = _check_stop_conditions(
             doc=_doc(manual_stop_requested=True,
-                     created_at=_utc(2026, 4, 25, 13, 0)),  # 1.5h ago, idle
+                     created_at=_utc(2026, 4, 25, 12, 0)),  # 2.5h ago, idle
             poll_response={"notif_status": "Active"},
             mode_tolerance_s=600,
             now_dt=_utc(2026, 4, 25, 14, 32),
@@ -528,22 +528,22 @@ class TestCheckStopConditionsHardCap:
 
 
 class TestCheckStopConditionsIdle:
-    def test_60_min_no_responder_returns_idle(self):
-        # last_responder_at = 60 min ago (or never; fall back to created_at)
+    def test_2_hours_no_responder_returns_idle(self):
+        # last_responder_at = 2h ago (or never; fall back to created_at)
         result = _check_stop_conditions(
-            doc=_doc(created_at=_utc(2026, 4, 25, 14, 0)),
+            doc=_doc(created_at=_utc(2026, 4, 25, 13, 0)),
             poll_response={"notif_status": "Active"},
             mode_tolerance_s=600,
-            now_dt=_utc(2026, 4, 25, 15, 0),     # exactly 60 min
+            now_dt=_utc(2026, 4, 25, 15, 0),     # exactly 2h
         )
         assert result == "idle"
 
     def test_recent_responder_does_NOT_idle(self):
-        # last_responder_at within 60 min — keep polling.
+        # last_responder_at 95 min ago: past the old 60-min stop, inside 2h.
         result = _check_stop_conditions(
             doc=_doc(
-                created_at=_utc(2026, 4, 25, 13, 0),         # 2h ago
-                last_responder_at=_utc(2026, 4, 25, 14, 25), # 35 min ago — still under 60 min
+                created_at=_utc(2026, 4, 25, 12, 0),         # 3h ago
+                last_responder_at=_utc(2026, 4, 25, 13, 25), # 95 min ago
             ),
             poll_response={"notif_status": "Active"},
             mode_tolerance_s=600,
@@ -551,9 +551,9 @@ class TestCheckStopConditionsIdle:
         )
         assert result is None
 
-    def test_just_under_60_min_does_NOT_idle(self):
+    def test_just_under_2_hours_does_NOT_idle(self):
         result = _check_stop_conditions(
-            doc=_doc(created_at=_utc(2026, 4, 25, 14, 0, 1)),
+            doc=_doc(created_at=_utc(2026, 4, 25, 13, 0, 1)),
             poll_response={"notif_status": "Active"},
             mode_tolerance_s=600,
             now_dt=_utc(2026, 4, 25, 15, 0),
@@ -584,7 +584,7 @@ class TestCheckStopConditionsError:
 
     def test_safe_mode_tolerance_at_30_min(self):
         # Safe mode tolerance is 1800s (30 min). At-tolerance fires.
-        # But idle fires first if last_responder_at + 60 min has passed —
+        # But idle fires first if last_responder_at + 2h has passed —
         # explicitly use a recent last_responder_at to avoid idle.
         result = _check_stop_conditions(
             doc=_doc(
@@ -620,7 +620,7 @@ class TestCheckStopConditionsPriorityOrder:
         d = _doc(
             manual_stop_requested=True,
             created_at=_utc(2026, 4, 25, 10, 0),         # 4.5h ago — hard_cap
-            last_responder_at=_utc(2026, 4, 25, 13, 0),  # 1.5h ago — idle
+            last_responder_at=_utc(2026, 4, 25, 12, 0),  # 2.5h ago — idle
             first_error_at=_utc(2026, 4, 25, 14, 0),     # 30 min ago — error
         )
         # 1. EB terminal wins:

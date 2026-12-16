@@ -53,9 +53,10 @@ HARD_CAP_S = 4 * 60 * 60                  # 4 hours
 # Idle stop: if no new YES responder arrives for this long, close the
 # incident. Prevents an open-ended chain when an incident effectively
 # concludes but Everbridge hasn't expired the notification yet.
-# 60 min matches the team's stand-down policy — keep polling alive long
-# enough for a late wave of late-arriving responders before auto-closing.
-IDLE_S = 60 * 60                          # 60 min
+# 2 hours matches Everbridge's reply window and the team's stand-down
+# policy (ops#914): a YES that arrives after polling stops never reaches
+# Slack or D4H.
+IDLE_S = 2 * 60 * 60                      # 2 hours
 
 # Firestore TTL window: doc is auto-deleted this long after stop. The
 # Terraform `google_firestore_field.incidents_ttl` resource binds to
