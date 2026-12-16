@@ -74,6 +74,7 @@ from gdocs import create_incident_doc
 from incidents import new_skeleton_incident_doc
 from incidents import followup_tombstone_is_dead
 from incidents import stop_original_page
+from incidents import followup_resend_is_stop_only
 from image_validation import validate_jpeg_bytes, validate_jpeg_upload
 from rate_limit import check_rate_limits
 from secret_health import get_all_token_health
@@ -10210,6 +10211,23 @@ async def send_followup_notification(
         #
         # A live double-click is "sending" and seconds old, so it still 409s —
         # the Cluster B guarantee is preserved.
+        #
+        # ops#915 / Aikido PR #139: the same message resent with "stop the
+        # original page" ticked, after it already went out. Run ONLY the stop;
+        # the follow-up is never sent twice.
+        if followup_resend_is_stop_only(
+            _read_followup_tombstone(followup_key), stop_original=stop_original
+        ):
+            original_page = await _stop_original_callout_page(
+                db=db, eb_module=eb_module, event_id=event_id,
+                original_nid=original_nid, user_email=user_email,
+            )
+            return {
+                "status":        "ok",
+                "event_id":      event_id,
+                "stop_only":     True,
+                "original_page": original_page,
+            }
         if not _followup_tombstone_is_dead(followup_key):
             raise HTTPException(
                 status_code=409,
@@ -10313,25 +10331,9 @@ async def send_followup_notification(
     # who sent the callout. Both halves are best-effort inside the helper.
     original_page = None
     if stop_original:
-        loop = asyncio.get_running_loop()
-        original_page = await loop.run_in_executor(
-            None,
-            lambda: stop_original_page(
-                set_manual_stop=lambda: db.collection("incidents").document(
-                    event_id
-                ).update({"manual_stop_requested": True}),
-                end_notification=functools.partial(
-                    eb_module.end_notification,
-                    org_id=_EVERBRIDGE_ORG_ID,
-                    notification_id=str(original_nid),
-                ),
-            ),
-        )
-        logger.info(
-            "Follow-up stopped the original page: event_id=%s nid=%s by=%s "
-            "polling=%s everbridge=%s",
-            event_id, original_nid, user_email,
-            original_page["polling"], original_page["everbridge"],
+        original_page = await _stop_original_callout_page(
+            db=db, eb_module=eb_module, event_id=event_id,
+            original_nid=original_nid, user_email=user_email,
         )
 
     # PII discipline: counts and ids only. No names, no contact ids, no message
@@ -10363,6 +10365,49 @@ async def send_followup_notification(
         "characters_used":        prepared["budget"]["used"],
         "monitor_url":            eb_module.monitor_active_url(str(followup_nid)),
     }
+
+
+def _read_followup_tombstone(key: str) -> dict | None:
+    """The follow-up tombstone, or None if missing or unreadable (which keeps
+    the existing 409: a stop-only resend needs a positively "sent" record)."""
+    try:
+        snap = _get_eb_slack_db().collection("followup_sends").document(key).get()
+        return snap.to_dict() if snap.exists else None
+    except Exception as e:
+        logger.warning(
+            "Follow-up tombstone read failed (%s) — not treating as stop-only",
+            type(e).__name__,
+        )
+        return None
+
+
+async def _stop_original_callout_page(
+    *, db, eb_module, event_id: str, original_nid, user_email: str,
+) -> dict:
+    """Stop the ORIGINAL callout page for an incident (ops#915). Both halves
+    block (Firestore .update, httpx in end_notification), so they run in the
+    executor; incidents.stop_original_page catches each half's failure."""
+    loop = asyncio.get_running_loop()
+    result = await loop.run_in_executor(
+        None,
+        lambda: stop_original_page(
+            set_manual_stop=lambda: db.collection("incidents").document(
+                event_id
+            ).update({"manual_stop_requested": True}),
+            end_notification=functools.partial(
+                eb_module.end_notification,
+                org_id=_EVERBRIDGE_ORG_ID,
+                notification_id=str(original_nid),
+            ),
+        ),
+    )
+    logger.info(
+        "Follow-up stopped the original page: event_id=%s nid=%s by=%s "
+        "polling=%s everbridge=%s",
+        event_id, original_nid, user_email,
+        result["polling"], result["everbridge"],
+    )
+    return result
 
 
 def _followup_tombstone_is_dead(key: str) -> bool:

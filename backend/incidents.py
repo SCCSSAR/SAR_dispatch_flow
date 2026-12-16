@@ -317,6 +317,20 @@ def followup_tombstone_is_dead(
 
 
 
+
+def followup_resend_is_stop_only(doc: Optional[dict], *, stop_original: bool) -> bool:
+    """Is this a resend of an already-SENT follow-up that only asks for the stop?
+
+    The follow-up double-click guard keys on the message text, so the same
+    message resent with "stop the original page" ticked collides with the first
+    send: sent without the box, or sent with it but the stop did not confirm.
+    Without this it 409s and the page can never be stopped from Turbo (Aikido,
+    PR #139). Only a tombstone recorded as "sent" qualifies, so the follow-up is
+    never sent twice; a live "sending" double-click still 409s and a "failed"
+    send still resends.
+    """
+    return stop_original is True and bool(doc) and doc.get("status") == "sent"
+
 def stop_original_page(
     *,
     set_manual_stop: Callable[[], None],

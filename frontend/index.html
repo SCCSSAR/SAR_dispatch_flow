@@ -5616,28 +5616,41 @@
           return;
         }
 
-        // The Slack copy is a courtesy — say so plainly if it did not land,
-        // without implying the Everbridge send failed. It did not.
-        const slackNote = data.slack_courtesy_posted === false
-          ? " (Slack channel copy did not post — the Everbridge message still went out.)"
-          : "";
         const stop = _followupStopOutcome(data.original_page);
-        _followupShowStatus(
-          `Follow-up sent to ${data.recipient_count} responder(s) — `
-          + `${data.affirmative_count} who replied YES, `
-          + `${data.not_yet_replied_count} who had not replied. `
-          + `${data.excluded_declined} decliner(s) excluded.`
-          + slackNote
-          + (stop ? stop.note : ""),
-          stop && !stop.ok ? "is-error" : "is-success"
-        );
         const _ta = document.getElementById("result-text");
-        if (_ta) {
-          const entries = [
-            `Follow-up notification sent to ${data.recipient_count} responder(s)`,
-          ];
-          if (stop) entries.push(stop.log);
-          _ta.value = _insertEventLogEntries(_ta.value, entries);
+        if (data.stop_only) {
+          // ops#915: this exact message already went out, so the server ran
+          // only the stop. Do not log a second send.
+          _followupShowStatus(
+            "This follow-up was already sent, so it was not sent again."
+            + (stop ? stop.note : ""),
+            stop && !stop.ok ? "is-error" : "is-success"
+          );
+          if (_ta && stop) {
+            _ta.value = _insertEventLogEntries(_ta.value, [stop.log]);
+          }
+        } else {
+          // The Slack copy is a courtesy — say so plainly if it did not land,
+          // without implying the Everbridge send failed. It did not.
+          const slackNote = data.slack_courtesy_posted === false
+            ? " (Slack channel copy did not post — the Everbridge message still went out.)"
+            : "";
+          _followupShowStatus(
+            `Follow-up sent to ${data.recipient_count} responder(s) — `
+            + `${data.affirmative_count} who replied YES, `
+            + `${data.not_yet_replied_count} who had not replied. `
+            + `${data.excluded_declined} decliner(s) excluded.`
+            + slackNote
+            + (stop ? stop.note : ""),
+            stop && !stop.ok ? "is-error" : "is-success"
+          );
+          if (_ta) {
+            const entries = [
+              `Follow-up notification sent to ${data.recipient_count} responder(s)`,
+            ];
+            if (stop) entries.push(stop.log);
+            _ta.value = _insertEventLogEntries(_ta.value, entries);
+          }
         }
         // Clear so a second follow-up starts from a blank slate, same as the
         // first (§3.3) — and so the sent text cannot be re-sent by a stray click.
