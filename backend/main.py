@@ -10139,16 +10139,10 @@ async def send_followup_notification(
     if followup_resend_is_stop_only(
         _read_followup_tombstone(followup_key), stop_original=stop_original
     ):
-        original_page = await _stop_original_callout_page(
+        return await _stop_only_followup_response(
             db=db, eb_module=eb_module, event_id=event_id,
             original_nid=original_nid, user_email=user_email,
         )
-        return {
-            "status":        "ok",
-            "event_id":      event_id,
-            "stop_only":     True,
-            "original_page": original_page,
-        }
 
     # ---- Step 3: Derive the recipient set from live Everbridge state -------
     # Fresh read rather than the Firestore cache (§3.2): this is a one-shot
@@ -10218,6 +10212,16 @@ async def send_followup_notification(
             "status":           "sending",
         })
     except _FirestoreAlreadyExists:
+        # Aikido PR #139 (third finding): an identical follow-up may have turned
+        # "sent" since Step 2b read it (it was "sending", or not there yet).
+        # Re-read before refusing, or a stop request gets the 409.
+        if followup_resend_is_stop_only(
+            _read_followup_tombstone(followup_key), stop_original=stop_original
+        ):
+            return await _stop_only_followup_response(
+                db=db, eb_module=eb_module, event_id=event_id,
+                original_nid=original_nid, user_email=user_email,
+            )
         # A prior attempt exists for this exact content. Distinguish a genuine
         # in-flight double-click from a DEAD tombstone, or the dispatcher is
         # locked out of resending a correction that never actually went.
@@ -10412,6 +10416,23 @@ async def _stop_original_callout_page(
         result["polling"], result["everbridge"],
     )
     return result
+
+
+async def _stop_only_followup_response(
+    *, db, eb_module, event_id: str, original_nid, user_email: str,
+) -> dict:
+    """The reply to a stop-only resend: stop the original page, send nothing.
+    Shared by both checks in send_followup_notification so they cannot drift."""
+    original_page = await _stop_original_callout_page(
+        db=db, eb_module=eb_module, event_id=event_id,
+        original_nid=original_nid, user_email=user_email,
+    )
+    return {
+        "status":        "ok",
+        "event_id":      event_id,
+        "stop_only":     True,
+        "original_page": original_page,
+    }
 
 
 def _followup_tombstone_is_dead(key: str) -> bool:

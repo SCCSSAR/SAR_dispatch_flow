@@ -362,7 +362,9 @@ class TestFollowupHandlerPrivacy:
         tree = ast.parse(_main_src())
         h = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)
                  and n.name == "send_followup_notification")
-        rets = [ast.unparse(n.value) for n in ast.walk(h)
+        shared = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)
+                      and n.name == "_stop_only_followup_response")
+        rets = [ast.unparse(n.value) for fn in (h, shared) for n in ast.walk(fn)
                 if isinstance(n, ast.Return) and isinstance(n.value, ast.Dict)]
         assert len(rets) == 2
         for ret in rets:
@@ -871,9 +873,12 @@ class TestFollowupStopWiring:
     def _stop_calls(h):
         return _calls_named(h, "_stop_original_callout_page")
 
-    def test_the_handler_stops_in_exactly_two_places(self):
+    def test_the_handler_stops_through_the_helpers_only(self):
+        # Step 9 calls the stop directly; both stop-only checks go through the
+        # one shared reply, so the two cannot drift apart.
         h = _handler_ast()
-        assert len(self._stop_calls(h)) == 2
+        assert len(self._stop_calls(h)) == 1
+        assert len(_calls_named(h, "_stop_only_followup_response")) == 2
         assert not _calls_named(h, "stop_original_page"), (
             "the handler must go through _stop_original_callout_page")
 
@@ -893,33 +898,46 @@ class TestFollowupStopWiring:
         assert persist and persist[0].lineno < stop
 
     @staticmethod
-    def _stop_only_branch(h):
+    def _assert_stop_only_check(branch):
+        decision = _calls_named(branch.test, "followup_resend_is_stop_only")
+        assert len(decision) == 1
+        kw = {k.arg: ast.unparse(k.value) for k in decision[0].keywords}
+        assert kw == {"stop_original": "stop_original"}
+        assert ast.unparse(decision[0].args[0]) == "_read_followup_tombstone(followup_key)"
+        assert len(branch.body) == 1 and isinstance(branch.body[0], ast.Return)
+        ret = branch.body[0].value
+        assert isinstance(ret, ast.Await)
+        call = ret.value
+        assert ast.unparse(call.func) == "_stop_only_followup_response"
+        kw = {k.arg: ast.unparse(k.value) for k in call.keywords}
+        assert kw == {"db": "db", "eb_module": "eb_module", "event_id": "event_id",
+                      "original_nid": "original_nid", "user_email": "user_email"}
+        assert not _calls_named(branch, "send_followup_notification_live")
+        assert not _calls_named(branch, "create")
+
+    @staticmethod
+    def _early_branch(h):
         ifs = [n for n in h.body if isinstance(n, ast.If)
                and _calls_named(n.test, "followup_resend_is_stop_only")]
-        assert len(ifs) == 1, "stop-only branch must sit at the top level of the handler"
+        assert len(ifs) == 1, "stop-only check must sit at the top level of the handler"
         return ifs[0]
 
-    def test_stop_only_branch_awaits_the_stop_and_returns(self):
-        branch = self._stop_only_branch(_handler_ast())
-        decision = _calls_named(branch.test, "followup_resend_is_stop_only")[0]
-        kw = {k.arg: ast.unparse(k.value) for k in decision.keywords}
-        assert kw == {"stop_original": "stop_original"}
-        assert ast.unparse(decision.args[0]) == "_read_followup_tombstone(followup_key)"
-        stops = self._stop_calls(branch)
-        assert len(stops) == 1
-        assert any(isinstance(a, ast.Await) and a.value is stops[0] for a in ast.walk(branch))
-        assert isinstance(branch.body[-1], ast.Return)
-        ret = branch.body[-1].value
-        pairs = {k.value: ast.unparse(v) for k, v in zip(ret.keys, ret.values)}
-        assert pairs.get("stop_only") == "True"
-        assert pairs.get("original_page") == "original_page"
+    @staticmethod
+    def _guard_handler(h):
+        handlers = [n for n in ast.walk(h) if isinstance(n, ast.ExceptHandler)
+                    and n.type is not None and ast.unparse(n.type) == "_FirestoreAlreadyExists"]
+        assert len(handlers) == 1
+        return handlers[0]
 
-    def test_stop_only_branch_runs_before_anything_that_can_refuse_it(self):
+    def test_early_stop_only_check(self):
+        self._assert_stop_only_check(self._early_branch(_handler_ast()))
+
+    def test_early_check_runs_before_anything_that_can_refuse_it(self):
         # Aikido PR #139 (second finding): a failed live read (502), an empty
         # roster (422), safe-mode routing (422) or the double-click guard (409)
         # must not block a stop. Only the message itself is validated first.
         h = _handler_ast()
-        line = self._stop_only_branch(h).lineno
+        line = self._early_branch(h).lineno
         for later in ("fetch_notification_raw", "partition_contacts_for_followup",
                       "_route_send", "create", "_followup_tombstone_is_dead",
                       "send_followup_notification_live"):
@@ -932,11 +950,39 @@ class TestFollowupStopWiring:
                 and any(isinstance(t, ast.Name) and t.id == "notif_body" for t in n.targets)]
         assert body and body[0].lineno < keys[0].lineno
 
-    def test_stop_only_branch_never_sends(self):
-        branch = self._stop_only_branch(_handler_ast())
-        assert not _calls_named(branch, "send_followup_notification_live")
-        assert not _calls_named(branch, "create")
+    def test_guard_rechecks_before_the_409(self):
+        # Aikido PR #139 (third finding): an identical follow-up can turn "sent"
+        # between the early check and the guard's create. Re-read it there, as
+        # the FIRST statement, or the stop request gets a 409.
+        handler = self._guard_handler(_handler_ast())
+        first = handler.body[0]
+        assert isinstance(first, ast.If)
+        self._assert_stop_only_check(first)
+        dead = _calls_named(handler, "_followup_tombstone_is_dead")
+        assert dead and dead[0].lineno > first.lineno
 
+
+class TestStopOnlyFollowupResponse:
+    def test_shared_reply_awaits_the_stop_and_reports_it(self):
+        fn = _module_fn("_stop_only_followup_response")
+        assert isinstance(fn, ast.AsyncFunctionDef)
+        stops = _calls_named(fn, "_stop_original_callout_page")
+        assert len(stops) == 1
+        assert any(isinstance(a, ast.Await) and a.value is stops[0] for a in ast.walk(fn))
+        kw = {k.arg: ast.unparse(k.value) for k in stops[0].keywords}
+        assert kw == {"db": "db", "eb_module": "eb_module", "event_id": "event_id",
+                      "original_nid": "original_nid", "user_email": "user_email"}
+        rets = [n for n in ast.walk(fn) if isinstance(n, ast.Return)]
+        assert len(rets) == 1 and isinstance(rets[0].value, ast.Dict)
+        pairs = {k.value: ast.unparse(v) for k, v in zip(rets[0].value.keys, rets[0].value.values)}
+        assert pairs.get("stop_only") == "True"
+        assert pairs.get("event_id") == "event_id"
+        stop_var = ast.unparse(next(n for n in fn.body if isinstance(n, ast.Assign)).targets[0])
+        assert pairs.get("original_page") == stop_var
+        assert "followup_contact_ids" not in ast.unparse(fn)
+
+
+class TestFollowupStopOutcomeReturned:
     def test_outcome_is_returned_to_the_dispatcher(self):
         h = _handler_ast()
         ret = [n for n in ast.walk(h) if isinstance(n, ast.Return)
