@@ -10128,6 +10128,27 @@ async def send_followup_notification(
             ),
         )
     notif_body = prepared["text"]
+    followup_key = _followup_idempotency_key(event_id, notif_title, notif_body)
+
+    # ---- Step 2b: Stop-only resend (ops#915, Aikido PR #139) ----------------
+    # The same message resent with "stop the original page" ticked, after it
+    # already went out (sent without the box, or the stop did not confirm).
+    # Run ONLY the stop; the follow-up is never sent twice. BEFORE Step 3: a
+    # stop must not be refused because the live reply read failed or nobody
+    # is left to message, and safe-mode routing governs sends, not stops.
+    if followup_resend_is_stop_only(
+        _read_followup_tombstone(followup_key), stop_original=stop_original
+    ):
+        original_page = await _stop_original_callout_page(
+            db=db, eb_module=eb_module, event_id=event_id,
+            original_nid=original_nid, user_email=user_email,
+        )
+        return {
+            "status":        "ok",
+            "event_id":      event_id,
+            "stop_only":     True,
+            "original_page": original_page,
+        }
 
     # ---- Step 3: Derive the recipient set from live Everbridge state -------
     # Fresh read rather than the Firestore cache (§3.2): this is a one-shot
@@ -10186,8 +10207,8 @@ async def send_followup_notification(
 
     # ---- Step 5: Atomic double-click guard (Cluster B) ---------------------
     # BEFORE the point of no return. Keyed on content so a genuine second
-    # correction is allowed while a double-click is not.
-    followup_key = _followup_idempotency_key(event_id, notif_title, notif_body)
+    # correction is allowed while a double-click is not. (followup_key is
+    # computed at Step 2b.)
     try:
         db.collection("followup_sends").document(followup_key).create({
             "event_id":         event_id,
@@ -10211,23 +10232,6 @@ async def send_followup_notification(
         #
         # A live double-click is "sending" and seconds old, so it still 409s —
         # the Cluster B guarantee is preserved.
-        #
-        # ops#915 / Aikido PR #139: the same message resent with "stop the
-        # original page" ticked, after it already went out. Run ONLY the stop;
-        # the follow-up is never sent twice.
-        if followup_resend_is_stop_only(
-            _read_followup_tombstone(followup_key), stop_original=stop_original
-        ):
-            original_page = await _stop_original_callout_page(
-                db=db, eb_module=eb_module, event_id=event_id,
-                original_nid=original_nid, user_email=user_email,
-            )
-            return {
-                "status":        "ok",
-                "event_id":      event_id,
-                "stop_only":     True,
-                "original_page": original_page,
-            }
         if not _followup_tombstone_is_dead(followup_key):
             raise HTTPException(
                 status_code=409,

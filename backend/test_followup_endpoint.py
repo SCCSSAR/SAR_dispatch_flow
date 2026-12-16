@@ -357,11 +357,18 @@ class TestFollowupHandlerPrivacy:
         assert "notif_title" not in joined
 
     def test_response_body_carries_counts_not_contact_ids(self):
-        code = _handler_code()
-        ret = code[code.index("return {"):]
-        assert "recipient_count" in ret
-        assert "followup_contact_ids" not in ret
-        assert "recipients\"" not in ret
+        # Every returned body (the stop-only reply included), not just the first.
+        import ast
+        tree = ast.parse(_main_src())
+        h = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)
+                 and n.name == "send_followup_notification")
+        rets = [ast.unparse(n.value) for n in ast.walk(h)
+                if isinstance(n, ast.Return) and isinstance(n.value, ast.Dict)]
+        assert len(rets) == 2
+        for ret in rets:
+            assert "followup_contact_ids" not in ret
+            assert "'recipients'" not in ret and "recipients," not in ret
+        assert any("recipient_count" in r for r in rets)
 
 
 class TestFollowupIdempotencyKey:
@@ -887,37 +894,48 @@ class TestFollowupStopWiring:
 
     @staticmethod
     def _stop_only_branch(h):
-        handlers = [n for n in ast.walk(h) if isinstance(n, ast.ExceptHandler)
-                    and n.type is not None and ast.unparse(n.type) == "_FirestoreAlreadyExists"]
-        assert len(handlers) == 1
-        ifs = [n for n in handlers[0].body if isinstance(n, ast.If)]
-        return handlers[0], ifs
+        ifs = [n for n in h.body if isinstance(n, ast.If)
+               and _calls_named(n.test, "followup_resend_is_stop_only")]
+        assert len(ifs) == 1, "stop-only branch must sit at the top level of the handler"
+        return ifs[0]
 
-    def test_stop_only_branch_runs_before_the_409_and_returns(self):
-        h = _handler_ast()
-        handler, ifs = self._stop_only_branch(h)
-        first = ifs[0]
-        decision = _calls_named(first.test, "followup_resend_is_stop_only")
-        assert len(decision) == 1
-        kw = {k.arg: ast.unparse(k.value) for k in decision[0].keywords}
+    def test_stop_only_branch_awaits_the_stop_and_returns(self):
+        branch = self._stop_only_branch(_handler_ast())
+        decision = _calls_named(branch.test, "followup_resend_is_stop_only")[0]
+        kw = {k.arg: ast.unparse(k.value) for k in decision.keywords}
         assert kw == {"stop_original": "stop_original"}
-        assert ast.unparse(decision[0].args[0]) == "_read_followup_tombstone(followup_key)"
-        assert len(self._stop_calls(first)) == 1
-        assert any(isinstance(a, ast.Await) and a.value is self._stop_calls(first)[0]
-                   for a in ast.walk(first))
-        assert isinstance(first.body[-1], ast.Return)
-        ret = first.body[-1].value
+        assert ast.unparse(decision.args[0]) == "_read_followup_tombstone(followup_key)"
+        stops = self._stop_calls(branch)
+        assert len(stops) == 1
+        assert any(isinstance(a, ast.Await) and a.value is stops[0] for a in ast.walk(branch))
+        assert isinstance(branch.body[-1], ast.Return)
+        ret = branch.body[-1].value
         pairs = {k.value: ast.unparse(v) for k, v in zip(ret.keys, ret.values)}
         assert pairs.get("stop_only") == "True"
         assert pairs.get("original_page") == "original_page"
-        # It must come before the 409 so a stop-only resend is not refused.
-        dead = _calls_named(handler, "_followup_tombstone_is_dead")[0]
-        assert first.lineno < dead.lineno
+
+    def test_stop_only_branch_runs_before_anything_that_can_refuse_it(self):
+        # Aikido PR #139 (second finding): a failed live read (502), an empty
+        # roster (422), safe-mode routing (422) or the double-click guard (409)
+        # must not block a stop. Only the message itself is validated first.
+        h = _handler_ast()
+        line = self._stop_only_branch(h).lineno
+        for later in ("fetch_notification_raw", "partition_contacts_for_followup",
+                      "_route_send", "create", "_followup_tombstone_is_dead",
+                      "send_followup_notification_live"):
+            calls = _calls_named(h, later)
+            assert calls and all(c.lineno > line for c in calls), later
+        keys = [n for n in ast.walk(h) if isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "followup_key" for t in n.targets)]
+        assert len(keys) == 1 and keys[0].lineno < line
+        body = [n for n in ast.walk(h) if isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "notif_body" for t in n.targets)]
+        assert body and body[0].lineno < keys[0].lineno
 
     def test_stop_only_branch_never_sends(self):
-        h = _handler_ast()
-        _, ifs = self._stop_only_branch(h)
-        assert not _calls_named(ifs[0], "send_followup_notification_live")
+        branch = self._stop_only_branch(_handler_ast())
+        assert not _calls_named(branch, "send_followup_notification_live")
+        assert not _calls_named(branch, "create")
 
     def test_outcome_is_returned_to_the_dispatcher(self):
         h = _handler_ast()
