@@ -1224,6 +1224,14 @@ _LATLNG_STAGING_RE = re.compile(
     r"^\(?\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)?$"
 )
 
+# The same pair separated by spaces only (2026-12-15, a Fresno mutual-aid
+# form: `36.80278  -118.93807`). Without the comma, PRECISION is the guard:
+# both numbers need 3+ decimal places, which a GPS or CalTopo pair has and
+# times or prices ("10.30 11.45") do not. `[^\S\n]` keeps it on one line.
+_LATLNG_STAGING_WS_RE = re.compile(
+    r"^\(?[^\S\n]*(-?\d+\.\d{3,})[^\S\n]+(-?\d+\.\d{3,})[^\S\n]*\)?$"
+)
+
 
 def _parse_latlng_string(text: str) -> tuple[float, float] | None:
     """Parse a decimal `lat, lng` pair from free-form staging text.
@@ -1247,10 +1255,14 @@ def _parse_latlng_string(text: str) -> tuple[float, float] | None:
       "37.26940"               → None (no comma — ambiguous)
       "1, 2"                   → None (no decimal point)
       "10410, CA"              → None
+      "36.80278  -118.93807"   → (36.80278, -118.93807) (space-separated)
+      "10.30 11.45"            → None (space form needs 3+ places on BOTH)
     """
     if not text or not text.strip():
         return None
-    m = _LATLNG_STAGING_RE.match(text.strip())
+    m = _LATLNG_STAGING_RE.match(text.strip()) or _LATLNG_STAGING_WS_RE.match(
+        text.strip()
+    )
     if not m:
         return None
     lat_s, lng_s = m.group(1), m.group(2)
@@ -5971,6 +5983,19 @@ async def ocr(
                                 f"Staging UTM converted for mapping: {_c_utm} → {_c_display}"
                             )
                             logger.info("Staging Pass B UTM coordinate parsed | n=%d", n)
+                        elif _LATLNG_STAGING_RE.match(addr_part) is None:
+                            # Decimal pair written WITHOUT a comma (2026-12-15,
+                            # `36.80278  -118.93807`). Only the comma form is
+                            # known to resolve as a maps query, so the text is
+                            # rewritten to it. _c_display does not contain
+                            # addr_part, so no idempotence guard is needed.
+                            _c_display = _format_coordinate_staging_display(_c_lat, _c_lng)
+                            body = body.replace(addr_part, _c_display)
+                            summary = summary.replace(addr_part, _c_display)
+                            event_log_additions.append(
+                                f"Staging coordinate reformatted for mapping: {addr_part} → {_c_display}"
+                            )
+                            logger.info("Staging Pass B spaced lat/lng coordinate parsed | n=%d", n)
                         else:
                             logger.info("Staging Pass B lat/lng coordinate parsed | n=%d", n)
                         # The distance guard WARNS but never rejects here. Its
