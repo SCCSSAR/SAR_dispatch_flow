@@ -680,13 +680,17 @@ def _module_constants(name: str) -> dict:
             for t in n.targets if isinstance(t, ast.Name) and isinstance(n.value, ast.Constant)}
 
 
+def _allowed_hosts() -> set[str]:
+    import urllib.parse
+    return {urllib.parse.urlsplit(u).hostname
+            for u in (_module_constants("d4h.py")["BASE_URL"], _caltopo_base())}
+
+
 def _urlopen_json(url: str, headers: dict | None = None) -> dict:
     import urllib.error
-    import urllib.request
-    req = urllib.request.Request(url, headers={"Accept": "application/json", **(headers or {})})
+    from recap_http import open_https
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return json.load(r)
+        return json.loads(open_https(url, {"Accept": "application/json", **(headers or {})}, _allowed_hosts()))
     except urllib.error.HTTPError as e:
         raise HTTPStatusError(e.code) from None
 
