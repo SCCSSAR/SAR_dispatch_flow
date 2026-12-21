@@ -24,7 +24,7 @@ import zoneinfo
 from datetime import date as _date, datetime
 from typing import Optional
 
-import fitz  # pymupdf
+import pymupdf
 
 logger = logging.getLogger(__name__)
 
@@ -359,7 +359,7 @@ def extract_acroform_fields(pdf_bytes: bytes) -> dict[str, str]:
     fields. The caller returns the message as a 400 and the page shows it to
     the dispatcher, so it must say what to do next.
     """
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     if doc.needs_pass:
         doc.close()
         raise ValueError(
