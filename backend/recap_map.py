@@ -15,15 +15,17 @@ import ast
 import io
 import math
 import re
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from PIL import Image, ImageDraw, ImageFont
 
+from recap_http import open_https
+
 USER_AGENT = "SAR-monthly-recap/1.0 (local, low volume; https://github.com/SCCSSAR/SAR_dispatch_flow)"
 TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+TILE_HOSTS = {"tile.openstreetmap.org"}
 ATTRIBUTION = "© OpenStreetMap contributors"
 TILE = 256
 
@@ -78,9 +80,7 @@ TileFetcher = Callable[[int, int, int], bytes]
 
 
 def _urllib_open(url: str, headers: dict) -> bytes:
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return r.read()
+    return open_https(url, headers, TILE_HOSTS)
 
 
 def cached_osm_fetcher(cache_dir: Path, opener: Callable[[str, dict], bytes] | None = None) -> TileFetcher:
