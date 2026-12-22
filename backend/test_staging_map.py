@@ -376,11 +376,55 @@ class TestStagingMapCommit:
         assert r["ok"] is True, "undo must put back staging and nothing else"
         assert r["s"]["blocked"] is False and r["s"]["log"] == [] and r["raw"] is True
 
+    def test_undo_keeps_corrections_made_between_two_choices(self):
+        r = _page("""await open(); pick("rec-2"); use();
+          ta().value = ta().value.replace("Agency: TEST", "Agency: FIXED PD"); await ta().fire("change");
+          pick("rec-3"); use(); const mid = state(); document.getElementById("smap-undo").click();
+          return { mid, ok: ta().value === TEXT.replace("Agency: TEST", "Agency: FIXED PD"), s: state() };""")
+        assert r["mid"]["slack"] == "Example Park, San Jose" and len(r["mid"]["log"]) == 1
+        assert r["ok"] is True and r["s"]["blocked"] is False
+
+    @pytest.mark.parametrize("a,b,left", [
+        ("\n3. 55 N", "\n\n3. 55 N", ""), ("\n3. ", "\ngate code 1234\n3. ", "gate code 1234"),
+        ("Recommendations:\n1.", "Recommendations:\n\n\n1.", ""),
+    ])
+    @pytest.mark.parametrize("again", ["", 'pick("site-R"); use();'])
+    def test_undo_never_leaves_two_lists(self, a, b, left, again):
+        r = _page(f"""await open(); pick("rec-3"); use(); ta().value = ta().value.replace({json.dumps(a)}, {json.dumps(b)});
+          await ta().fire("change"); {again} document.getElementById("smap-undo").click(); return ta().value;""")
+        nums = re.findall(r"^(\d+)\. ", r, re.M)
+        assert nums == ["1", "2", "3", "4"], r
+        assert "Dispatcher-specified" not in r and left in r
+
+    NO_LIST = """const T = TEXT.replace(/---\\nStaging Area Recommendations:[\\s\\S]*?---\\nLPB Range/, "---\\nLPB Range")
+        .replace(SEP + "LPB Range Ring Analysis\\n", RINGS); const d = DATA(); d.lkp = null; d.staging = [];
+      const btn = document.getElementById("incident-map-btn"); btn.style.display = "none"; await open({ text: T, data: d });"""
+
+    @pytest.mark.parametrize("sep,rings", [("", "LPB Range Ring Analysis\n1. Subject Category: Hiker\n"), ("", ""),
+                                           ("---\n", "LPB Range Ring Analysis\n1. Subject Category: Hiker\n")])
+    def test_a_form_with_no_list_still_sends_the_choice_everywhere(self, sep, rings):
+        """No LKP means no recommendations section. Slack reads the first "1."."""
+        r = _page(f"const SEP = {json.dumps(sep)}, RINGS = {json.dumps(rings)};" + self.NO_LIST + """
+          pick("site-R"); use(); const one = state(), shown = btn.style.display; pick("site-S"); use(); const two = state();
+          ta().value = ta().value.replace("Agency: TEST", "Agency: FIXED PD"); await ta().fire("change");
+          document.getElementById("smap-undo").click();
+          return { one, two, shown, after: btn.style.display, same: ta().value === T.replace("Agency: TEST", "Agency: FIXED PD"), text: ta().value };""")
+        assert r["one"]["slack"] == "Richey Training Center, 155 W Hedding St, San Jose, CA"
+        assert r["two"]["slack"].startswith("Sheriff's Office, 55 W Younger")
+        assert "Richey" in r["one"]["first"]["label"] and r["shown"] == "inline-flex" and r["after"] == "none"
+        assert r["same"] is True, r["text"]
+
+    def test_editing_the_lkp_later_does_not_change_what_the_bar_says_was_sent(self):
+        r = _page(self.SOLE + """use(); ta().value = ta().value.replace(/^Last Known Position:.*$/m, "Last Known Position: 1 Other St, Gilroy");
+          await ta().fire("change"); return [state().slack, document.getElementById("smap-now").textContent, links()["Google Maps"]];""")
+        assert r[0] == "200 E Santa Clara St, San Jose, CA"
+        assert "Staging: 200 E Santa Clara St" in r[1] and "200%20E%20Santa" in r[2]
+
     def test_undo_still_works_when_the_list_was_deleted_by_hand(self):
         r = _page("""await open(); pick("rec-2"); use();
           ta().value = ta().value.replace(/^Staging Area Recommendations:$/m, ""); document.getElementById("smap-undo").click();
-          return ta().value === TEXT;""")
-        assert r is True
+          return [ta().value === TEXT, said()];""")
+        assert r[0] is True and "are gone" in r[1]
 
     def test_dispatch_lock_stops_every_way_to_change_staging(self):
         r = _page("""await open(); pick("rec-2"); use(); pick("rec-3"); const was = ta().value;
@@ -407,6 +451,8 @@ class TestStagingMapSearch:
         ("37.33 N 121.88 W", {"lat_lng": {"lat": 37.33, "lng": -121.88}}),
         ("N37.33 W121.88", {"lat_lng": {"lat": 37.33, "lng": -121.88}}),
         ("33.9 S 151.2 E", {"lat_lng": {"lat": -33.9, "lng": 151.2}}),
+        ("37 20 10 N 121 53 05 W", {"lat_lng": {"lat": 37.336111, "lng": -121.884722}}),
+        ("50 N 100 W", {"address": "50 N 100 W"}),
         ("100 N 1st St", {"address": "100 N 1st St"}),
         ("12 N 4th St, San Jose", {"address": "12 N 4th St, San Jose"}),
         ("10.30 11.45", {"address": "10.30 11.45"}),
@@ -415,7 +461,7 @@ class TestStagingMapSearch:
     def test_one_box_reads_all_three_forms(self, typed, payload):
         assert _page(f"return _smapParseQuery({json.dumps(typed)}).payload;") == payload
 
-    @pytest.mark.parametrize("typed", ["", "   ", "95.2, -121.9", "-121.88110, 37.33520", "10S 598000", "10S 598000E", "37 70 10 N 121 53 05 W", "95 N 121 W"])
+    @pytest.mark.parametrize("typed", ["", "   ", "95.2, -121.9", "-121.88110, 37.33520", "10S 598000", "10S 598000E", "37 70 10 N 121 53 05 W", "95.1 N 121.2 W"])
     def test_input_that_cannot_be_right_costs_no_lookup(self, typed):
         r = _page(f"await open(); await search({json.dumps(typed)}); return [calls.length, said()];")
         assert r[0] == 0 and r[1]

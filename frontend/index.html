@@ -2842,6 +2842,16 @@
     // "Staging Recommendations (quality-ranked, top-to-bottom):". Match either.
     const recHeaderRe = /^(Staging (?:Area )?Recommendations(?:\s*\(quality-ranked, top-to-bottom\))?:\s*)$/m;
     const headerMatch = out.match(recHeaderRe);
+    if (!headerMatch) {
+      // The form had no usable LKP, so the app made no list. Slack reads "1.",
+      // so without a list the choice would never reach the responders. It goes
+      // before the range rings, whose own "1." would be read first.
+      const section = `Staging Area Recommendations:\n1. ${newNumberedItem}\n`;
+      const rings = out.search(/^LPB Range Ring Analysis/m);
+      return rings === -1
+        ? `${out}${out.endsWith("\n") ? "" : "\n"}---\n${section}`
+        : `${out.slice(0, rings)}${section}---\n${out.slice(rings)}`;
+    }
     if (headerMatch) {
       const headerLine = headerMatch[0];
       const headerStart = headerMatch.index;
@@ -2948,6 +2958,21 @@
     );
   }
 
+  // The recommendations block: heading through its last numbered line. Lines a
+  // dispatcher typed in between are `extra`. It ends at --- or the next heading.
+  function _stagingSection(text) {
+    const head = text.match(/^Staging (?:Area )?Recommendations(?:\s*\(quality-ranked, top-to-bottom\))?:[ \t]*$/m);
+    if (!head) return null;
+    let at = head.index + head[0].length, end = at, extra = [], pending = [];
+    for (const ln of text.slice(at + 1).split("\n")) {
+      if (/^---/.test(ln) || /^[A-Z][^\n]*:[ \t]*$/.test(ln)) break;
+      at += 1 + ln.length;
+      if (/^\d+\.\s/.test(ln)) { end = at; extra = extra.concat(pending); pending = []; }
+      else if (ln.trim()) pending.push(ln);
+    }
+    return { start: head.index, end, extra };
+  }
+
   // The summary with the original staging back in it. Whatever the dispatcher
   // corrected since choosing (an age, a phone number) stays: writing the whole
   // backup over it would dispatch the wrong values with no sign of it.
@@ -2955,12 +2980,26 @@
     const was = backup.ocrText;
     if (!live || live === backup.committedText) return was;
     const lineRe = /^Staging Area for Resources:.*$/m;
-    const blockRe = /^Staging (?:Area )?Recommendations(?:\s*\(quality-ranked, top-to-bottom\))?:[ \t]*\n(?:[ \t]*\n)?(?:\d+\.\s+[^\n]*(?:\n|$))*/m;
-    const wasLine = was.match(lineRe), wasBlock = was.match(blockRe);
-    if (!wasLine || !wasBlock || !lineRe.test(live) || !blockRe.test(live)) return was;
-    return _removeOverrideEventLogEntries(live)
-      .replace(/^Staging Area for Resources:.*$/gm, () => wasLine[0])
-      .replace(blockRe, () => wasBlock[0]);
+    const wasLine = was.match(lineRe), old = _stagingSection(was);
+    let out = _removeOverrideEventLogEntries(live);
+    if (wasLine) out = out.replace(/^Staging Area for Resources:.*$/gm, () => wasLine[0]);
+    const cur = _stagingSection(out);
+    if (!cur) return old ? was : out;   // the heading was deleted by hand
+    let before = out.slice(0, cur.start), after = out.slice(cur.end);
+    const keep = cur.extra.filter((ln) => !old || !old.extra.includes(ln));
+    if (old) return before + [was.slice(old.start, old.end), ...keep].join("\n") + after;
+    // The choice added this section, with one --- of its own. Take both away.
+    after = after.replace(/^\n/, "");
+    if (/^---[ \t]*\n/.test(after)) after = after.replace(/^---[ \t]*\n/, "");
+    else before = before.replace(/\n---[ \t]*\n$/, "\n");
+    return before + keep.map((ln) => ln + "\n").join("") + after;
+  }
+
+  // A map needs one point: the LKP, or staging chosen for a form with no LKP.
+  function _showIncidentMapButton() {
+    const btn = document.getElementById("incident-map-btn");
+    const ready = _rawMapData && (_rawMapData.lkp || _rawMapData.staging?.length);
+    if (btn) btn.style.display = ready ? "inline-flex" : "none";
   }
 
   function _overrideRevertTextareaAndMapData() {
@@ -2974,6 +3013,7 @@
     }
     _stagingOverrideBackup = null;
     _dispatcherStagingOverride = null;
+    _showIncidentMapButton();
     // Same staleness trap as the commit path: after a revert the list must stop
     // offering the override that no longer exists — clicking that row would
     // re-commit a deleted entry carrying an already-applied dispatcher label.
@@ -3400,6 +3440,13 @@
       };
     }
 
+    // Every choice starts from the summary as it reads WITHOUT the last choice,
+    // corrections included. Building on the live text instead would make a
+    // correction typed between two choices look like part of the second one,
+    // and undo would delete it.
+    const base = _overrideRevertedText(ta.value, _stagingOverrideBackup);
+    _stagingOverrideBackup.ocrText = base;
+
     _dispatcherStagingOverride = {
       address: picked.address,
       lat: picked.lat,
@@ -3472,8 +3519,7 @@
 
     // Mutate textarea.
     let newText = _applyStagingOverrideToTextareaText(
-      ta.value, _dispatcherStagingOverride, source ? source.text : null,
-      _stagingOverrideBackup ? _stagingOverrideBackup.ocrText : null
+      base, _dispatcherStagingOverride, source ? source.text : null, base
     );
 
     // A staging override MUST NOT touch the Event Name (Bill, 2026-07-27).
@@ -3561,6 +3607,7 @@
     ta.value = newText;
     _stagingSnapshotRecord();
     _stagingOverrideBackup.committedText = ta.value;
+    _showIncidentMapButton();
     _rawOcrText = newText;
 
     _overrideClearResults();
@@ -3879,7 +3926,9 @@
     const after = t.match(new RegExp(`^${num} ?([NS]) ?${num} ?([EW])$`));
     const before = t.match(new RegExp(`^([NS]) ?${num} ?([EW]) ?${num}$`));
     const m = after || (before && [0, before[2], before[3], before[4], before[1], before[6], before[7], before[8], before[5]]);
-    if (!m) return null;
+    // "50 N 100 W" is a street address in some towns: ask for a decimal point,
+    // a degree sign or minutes before calling it a position.
+    if (!m || !(/[.°º'’′]/.test(q) || m[2] || m[6])) return null;
     const deg = (d, min, sec, neg) => {
       if (Number(min || 0) >= 60 || Number(sec || 0) >= 60) return NaN;
       return Number(((neg ? -1 : 1) * (Number(d) + Number(min || 0) / 60 + Number(sec || 0) / 3600)).toFixed(6));
@@ -3996,6 +4045,8 @@
       p.inUse = p.id === currentId;
       // Nothing chosen yet: Slack still sends the officer's words as written.
       // The LKP address goes out only once this entry is committed.
+      // What was sent, not what the LKP line says after a later edit.
+      if (_smap.used && p.inUse) { p.address = _smap.used.address; p.swapped = _smap.used.swapped; }
       p.asWritten = !!(p.inUse && p.swapped && !_smap.used);
       if (p.asWritten) { p.lkpAddress = p.address; p.address = p.text; p.swapped = false; }
     });
@@ -4039,9 +4090,14 @@
   function _smapUndo() {
     if (_overrideLocked) return;
     _smap.selectedId = null;
+    const ta = _smapEl("result-text");
+    // With the list's heading deleted there is nothing to put the list back into,
+    // so the whole summary goes back.
+    const whole = ta.value !== _stagingOverrideBackup.committedText && !_stagingSection(ta.value);
     _overrideRevertTextareaAndMapData();
     _overrideResetUI();
-    _smapSay("The original staging is back. Your other edits to the summary are kept.", "is-info");
+    if (whole) _smapSay("The original staging is back. The list's heading was deleted, so edits made after your last choice are gone. Check the summary.", "is-warn");
+    else _smapSay("The original staging is back. Your other edits to the summary are kept.", "is-info");
     if (document.activeElement === document.body) _smapEl("smap-card").focus({ preventScroll: true });
   }
 
@@ -5460,14 +5516,10 @@
 
       // Show "Create Incident Map" button if we have enough data to build a map
       const incidentMapBtn = document.getElementById("incident-map-btn");
-      if (_rawMapData && (_rawMapData.lkp || _rawMapData.staging?.length)) {
-        incidentMapBtn.style.display = "inline-flex";
-        incidentMapBtn.textContent = "🗺 Create Incident Map";
-        incidentMapBtn.disabled = false;
-        incidentMapBtn._mapUrl = null;  // reset any previous map URL
-      } else {
-        incidentMapBtn.style.display = "none";
-      }
+      incidentMapBtn.textContent = "🗺 Create Incident Map";
+      incidentMapBtn.disabled = false;
+      incidentMapBtn._mapUrl = null;  // reset any previous map URL
+      _showIncidentMapButton();
 
       // Push freshly-extracted city + age into the EB+Slack title and body
       // immediately. Without this, the dispatcher had to toggle a group just
