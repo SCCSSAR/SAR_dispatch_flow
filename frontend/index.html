@@ -3853,8 +3853,9 @@
   // "Use this staging" goes through _overrideCommit, so the summary, the Slack
   // link and the CalTopo data still change together or not at all (ops#873).
   //
-  // Four layers can fail on their own:
+  // Any of these can fail on its own:
   //   street tiles  -> the USGS street map takes over
+  //   Esri photo    -> the county photo takes over
   //   county photo  -> the USGS photo under it shows through
   //   map library   -> the list, the search and the links still work
   //   this code     -> _smapFail() brings back the text controls
@@ -3874,6 +3875,11 @@
   const _SMAP_COUNTY_ORIGIN = { x: -115860600, y: 151575000 };   // tileInfo.origin, in metres
   const _SMAP_COUNTY_BOUNDS = [[36.861, -122.240], [37.518, -121.165]];   // its fullExtent
   const _SMAP_COUNTY_CREDIT = "Photo: County of Santa Clara / Sanborn, 2024";
+  // Used instead of the county photo, everywhere, when the server has an Esri
+  // key. Esri asks for both the "Powered by" link and the source list.
+  const _SMAP_ESRI_CREDIT =
+    'Powered by <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a> | ' +
+    'Esri, Vantor, Earthstar Geographics, and the GIS User Community';
   // The street map when no Geoapify tiles key is set, or when Geoapify is down.
   const _SMAP_USGS_STREETS_URL =
     "https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}";
@@ -3887,6 +3893,7 @@
 
   const _smap = {
     on: false,         // the map UI is in charge (false = text controls)
+    esri: false,       // Esri's photo is in use, so close-ups are sharp everywhere
     ocr: [],           // recommendation coordinates as extracted, by number
     found: [],         // places from the last search or tapped spot
     used: null,        // the place in force, when it is not recommendation 1
@@ -4748,6 +4755,20 @@
     return layer;
   }
 
+  function _smapEsriLayer(url, onDead) {
+    // A dense screen is asked for one level finer than it draws, and Leaflet
+    // then takes one off maxZoom. Level 19 is the last that covers the US.
+    const dense = L.Browser.retina ? 1 : 0;
+    const layer = L.tileLayer(url, { detectRetina: true, maxNativeZoom: 19 - dense, maxZoom: 20 + dense,
+      zIndex: 2, attribution: _SMAP_ESRI_CREDIT });
+    let good = false, bad = 0;
+    layer.on("tileload", () => { good = true; });
+    // Esri has no close view of a few remote places, so failures count only
+    // while nothing has loaded: that is an expired key, a spent quota or an outage.
+    layer.on("tileerror", () => { bad += 1; if (!good && bad === 4) onDead(); });
+    return layer;
+  }
+
   function _smapInCounty(p) {
     const [[s, w], [n, e]] = _SMAP_COUNTY_BOUNDS;
     return p.lat > s && p.lat < n && p.lng > w && p.lng < e;
@@ -4766,9 +4787,9 @@
   function _smapCloseUp(p) {
     _smapSetLayer("aerial");
     _smap.moving = true;
-    // Close enough to see cars and driveways in the county photo. The USGS one
+    // Close enough to see cars and driveways in Esri's or the county's. The USGS one
     // has no detail past 16, so closer than 17 only enlarges the blur.
-    _smap.map.setView([p.lat, p.lng], _smapInCounty(p) ? 18 : 17, { animate: false });
+    _smap.map.setView([p.lat, p.lng], _smap.esri || _smapInCounty(p) ? 18 : 17, { animate: false });
     _smap.moving = false;
     _smap.lastArea = _smap.map.getCenter();
     _smapEl("smap-area").hidden = true;
@@ -4817,19 +4838,19 @@
     return _smap.libPromise;
   }
 
-  async function _smapStreetsUrl() {
-    if (!idToken) return null;
+  async function _smapConfig() {
+    if (!idToken) return {};
     try {
       const resp = await fetch(`${BACKEND_URL}/map-config`, {
         headers: { "Authorization": `Bearer ${idToken}`, "X-OIDC-Nonce": _oidcNonce },
       });
-      return resp.ok ? (await resp.json()).streets_url : null;
-    } catch (_) { return null; }
+      return resp.ok ? await resp.json() : {};
+    } catch (_) { return {}; }
   }
 
   async function _smapStartMap() {
     if (_smap.map) return;
-    const [streetsUrl] = await Promise.all([_smapStreetsUrl(), _smapLoadLib()]);
+    const [{ streets_url: streetsUrl, aerial_url: esriUrl }] = await Promise.all([_smapConfig(), _smapLoadLib()]);
     if (_smap.map) return;
     const wrap = _smapEl("smap-mapwrap");
     _smap.touch = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
@@ -4840,10 +4861,16 @@
       worldCopyJump: true,
     });
     m.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
-    const aerial = L.layerGroup([
-      L.tileLayer(_SMAP_AERIAL_URL, { maxNativeZoom: 16, maxZoom: 20, attribution: _SMAP_USGS_CREDIT }),
-      _smapCountyLayer(),
-    ]);
+    const usgsPhoto = L.tileLayer(_SMAP_AERIAL_URL, { maxNativeZoom: 16, maxZoom: 20, attribution: _SMAP_USGS_CREDIT });
+    const aerialWith = (sharp) => L.layerGroup([usgsPhoto, sharp]);
+    _smap.esri = !!esriUrl;
+    const aerial = aerialWith(!esriUrl ? _smapCountyLayer() : _smapEsriLayer(esriUrl, () => {
+      console.warn("staging map: Esri photo failed, using the county's");
+      _smap.esri = false;
+      _smap.layers.aerial.remove();
+      _smap.layers.aerial = aerialWith(_smapCountyLayer());
+      if (_smap.layer === "aerial") _smapSetLayer("aerial");
+    }));
     const usgs = L.tileLayer(_SMAP_USGS_STREETS_URL, { maxNativeZoom: 16, maxZoom: 20, attribution: _SMAP_USGS_CREDIT });
     const streets = streetsUrl
       ? L.tileLayer(streetsUrl.replace("{r}", L.Browser.retina ? "@2x" : ""), { maxZoom: 20, attribution: _SMAP_STREETS_CREDIT })

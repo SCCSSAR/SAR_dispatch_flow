@@ -126,8 +126,9 @@ nothing and go on.
 1. Select a pin, or a row in the list. The card shows its distance from the last known
    position.
 2. Check the place. **Aerial view** shows it from above. In Santa Clara County the photo
-   is sharp enough to see cars and driveways. Elsewhere it is soft, so use **Google
-   satellite** or **Street View**. They open in a new tab.
+   is sharp enough to see cars and driveways. Elsewhere it can be soft, depending on
+   how your team set the app up. If it is, use **Google satellite** or **Street View**.
+   They open in a new tab.
 3. Select **Use this staging**.
 
 The summary, the Slack link and the CalTopo marker change together. **Back to original**
@@ -148,8 +149,8 @@ New places appear as lettered pins. A search does not change staging. Only **Use
 staging** does, and the location you choose is plotted as the command post.
 
 Distances are straight lines, not driving distances. The parking, restroom and lighting
-notes are the model's estimates, and nobody has checked them. The county photo was taken
-between November 2023 and January 2024, so new buildings and closed lots will not show.
+notes are the model's estimates, and nobody has checked them. The aerial photo can be two
+or three years old, so new buildings and closed lots may not show.
 
 If the map does not load, the list, the search and the Google links still work.
 

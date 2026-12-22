@@ -6992,14 +6992,14 @@ _MAP_STREET_STYLE = "osm-bright"
 async def map_config(
     dispatcher: dict = Depends(require_authorized_dispatcher),
 ):
-    """Street-tile address for the staging map, for signed-in dispatchers only.
+    """Tile addresses for the staging map, for signed-in dispatchers only.
 
-    The browser loads tiles straight from Geoapify, so this hands it a key.
+    The browser loads tiles straight from the provider, so this hands it a key.
     Proxying tiles through this service was rejected: an instance takes 5
     requests at a time and one map view is 15 to 30 tiles, so looking at the map
     could hold up a dispatch.
 
-    That key is GEOAPIFY_TILES_API_KEY and ONLY that one. It never falls back to
+    The street key is GEOAPIFY_TILES_API_KEY and ONLY that one. It never falls back to
     GEOAPIFY_API_KEY: every dispatcher's browser can read what this returns, and
     the staging search runs on that key's daily credits, so sharing it would let
     map viewing switch the staging search off. Limit the tiles key to this
@@ -7007,13 +7007,23 @@ async def map_config(
 
     `streets_url` is null until the key exists. The page then uses the USGS
     street map, which needs none.
+
+    `aerial_url` is the same for ESRI_TILES_API_KEY (Esri World Imagery). Without
+    it the page uses the county and USGS photos. `blankTile=false` makes Esri
+    fail a square it has no photo for, so the photo underneath shows instead of
+    a grey "not yet available" picture.
     """
     key = os.environ.get("GEOAPIFY_TILES_API_KEY", "").strip()
     url = (
         f"https://maps.geoapify.com/v1/tile/{_MAP_STREET_STYLE}"
         f"/{{z}}/{{x}}/{{y}}{{r}}.png?apiKey={key}"
     ) if key else None
-    return JSONResponse({"streets_url": url}, headers={"Cache-Control": "no-store"})
+    esri = os.environ.get("ESRI_TILES_API_KEY", "").strip()
+    aerial = (
+        "https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer"
+        f"/tile/{{z}}/{{y}}/{{x}}?blankTile=false&token={esri}"
+    ) if esri else None
+    return JSONResponse({"streets_url": url, "aerial_url": aerial}, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/apply-staging-override")

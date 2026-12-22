@@ -109,7 +109,7 @@ function fakeLeaflet() {
     latLngToLayerPoint: ([a, b]) => ({ x: b * 1e5, y: -a * 1e5 }),
     on(t, f) { m.handlers[t] = f; } };
   mapLog.map = m;
-  return { map: () => m, Browser: { retina: false }, divIcon: (o) => o,
+  return { map: () => m, Browser: { retina: !!globalThis.dense }, divIcon: (o) => o,
     layerGroup: (kids = []) => { const g = { pins: [], clearLayers() { g.pins = []; },
       addTo(m) { kids.forEach((k) => k.addTo(m)); return g; }, remove() { kids.forEach((k) => k.remove()); } }; mapLog.group = g; return g; },
     GridLayer: { extend: (methods) => function Layer(options) {
@@ -117,7 +117,7 @@ function fakeLeaflet() {
         addTo() { this.shown = true; }, remove() { this.shown = false; } }); mapLog.county = this; } },
     Util: { emptyImageUrl: "data:empty" },
     marker: (at, o) => ({ at, o, h: {}, on(t, f) { this.h[t] = f; }, getElement: () => null, addTo(g) { g.pins.push(this); return this; } }),
-    tileLayer: (url) => { const l = { url, h: {}, on(t, f) { l.h[t] = f; }, shown: false,
+    tileLayer: (url, options) => { const l = { url, options, h: {}, on(t, f) { l.h[t] = f; }, shown: false,
       addTo() { l.shown = true; }, remove() { l.shown = false; } }; mapLog.layers.push(l); return l; } };
 }
 """
@@ -874,6 +874,46 @@ class TestStagingMapFailsSoft:
           _smapCloseUp({ lat: 36.8, lng: -118.9 }); return [a, mapLog.at[1]];""")
         assert r == [18, 17]
 
+    ESRI = """console.warn = () => {}; reply = () => ({ body: { streets_url: null, aerial_url: "https://esri.example/{z}/{y}/{x}?token=k" } });
+      await open(); document.getElementById("smap-layer").click();
+      const esri = mapLog.layers.find((l) => l.url.includes("esri.example")), usgs = mapLog.layers.find((l) => l.url.includes("USGSImageryOnly"));
+      const on = () => [esri.shown, usgs.shown, !!(mapLog.county && mapLog.county.shown)];"""
+
+    def test_with_an_esri_key_its_photo_is_used_everywhere(self):
+        """Esri carries the county's own newer photo, so both would be paying twice."""
+        r = _page(self.ESRI + """const a = on(); _smapCloseUp({ lat: 36.787, lng: -118.913 }); const z = mapLog.at[1];
+          document.getElementById("smap-layer").click(); return { a, z, off: on(), o: esri.options };""")
+        assert r["a"] == [True, True, False] and r["off"] == [False, False, False]
+        assert r["z"] == 18, "sharp outside the county too"
+        assert r["o"]["zIndex"] > 1 and "Powered by" in r["o"]["attribution"] and "esri.com" in r["o"]["attribution"]
+        assert "Vantor, Earthstar Geographics, and the GIS User Community" in r["o"]["attribution"]
+
+    @pytest.mark.parametrize("dense", [False, True])
+    def test_esri_is_never_asked_past_its_last_common_level(self, dense):
+        """On a dense screen Leaflet asks one level finer than it draws, and
+        subtracts one from maxZoom, so both limits have to move together."""
+        o = _page(f"globalThis.dense = {json.dumps(dense)};" + self.ESRI + "return esri.options;")
+        assert o["detectRetina"] is True
+        assert o["maxNativeZoom"] + dense == 19
+        assert o["maxZoom"] - dense == 20, "the photo must not vanish at the closest zoom"
+
+    def test_a_dead_esri_key_brings_back_the_county_photo(self):
+        r = _page(self.ESRI + """for (let i = 0; i < 3; i += 1) esri.h.tileerror(); const three = on(); esri.h.tileerror(); const four = on();
+          _smapCloseUp({ lat: 36.787, lng: -118.913 }); const far = mapLog.at[1];
+          _smapCloseUp({ lat: 37.3424, lng: -121.7155 }); return { three, four, far, near: mapLog.at[1], alerts };""")
+        assert r["three"] == [True, True, False] and r["four"] == [False, True, True]
+        assert r["far"] == 17 and r["near"] == 18 and r["alerts"] == []
+
+    def test_a_dead_esri_key_does_not_drag_the_map_off_streets(self):
+        r = _page(self.ESRI + """document.getElementById("smap-layer").click(); for (let i = 0; i < 5; i += 1) esri.h.tileerror();
+          const a = on(); document.getElementById("smap-layer").click(); return [a, on()];""")
+        assert r == [[False, False, False], [False, True, True]]
+
+    def test_holes_in_esris_photo_do_not_switch_it_off(self):
+        """It has no close view in parts of Alaska. That is not a dead key."""
+        r = _page(self.ESRI + "esri.h.tileload(); for (let i = 0; i < 9; i += 1) esri.h.tileerror(); return on();")
+        assert r == [True, True, False]
+
     def test_without_a_tiles_key_the_street_map_is_usgs(self):
         r = _page("""reply = () => ({ body: { streets_url: null } }); await open();
           return mapLog.layers.filter((l) => l.shown).map((l) => l.url);""")
@@ -1086,12 +1126,19 @@ class TestMapConfigEndpoint:
 
     def test_the_places_key_is_never_sent_to_a_browser(self):
         body, _ = self._config({"GEOAPIFY_API_KEY": "PLACES-KEY"})
-        assert body == {"streets_url": None}
+        assert body == {"streets_url": None, "aerial_url": None}
 
     def test_the_tiles_key_is_sent_and_not_cached(self):
         body, headers = self._config({"GEOAPIFY_TILES_API_KEY": " TILES-KEY "})
         assert body["streets_url"] == (
             "https://maps.geoapify.com/v1/tile/osm-bright/{z}/{x}/{y}{r}.png?apiKey=TILES-KEY")
+        assert headers == {"Cache-Control": "no-store"}
+
+    def test_the_esri_key_is_sent_only_when_set(self):
+        body, headers = self._config({"ESRI_TILES_API_KEY": " ESRI-KEY "})
+        assert body == {"streets_url": None, "aerial_url": (
+            "https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer"
+            "/tile/{z}/{y}/{x}?blankTile=false&token=ESRI-KEY")}
         assert headers == {"Cache-Control": "no-store"}
 
     def test_it_needs_a_signed_in_dispatcher(self):
