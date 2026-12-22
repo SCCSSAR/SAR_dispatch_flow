@@ -83,7 +83,10 @@ Everything below is live and in use on the team environment.
   places rather than seven doors on one block.
 - Automatic widened search when nothing navigable is found near the LKP, with a note to
   the dispatcher that the options are farther out than usual.
-- Dispatcher staging override by address, lat/lng, or UTM.
+- Staging picked on a map: the LKP, every recommendation, the officer's choice and the
+  team's regular sites as pins, with an aerial view and Google Maps links. Search by
+  address, lat/lng or UTM, tap a spot, or search the area on screen. The map needs no paid
+  service: it runs on USGS maps, or on Geoapify street tiles if you add a key for them.
 - Koester LPB range-ring analysis, rendered as text, miles first.
 
 **Dispatch**

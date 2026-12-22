@@ -65,6 +65,7 @@ A dispatcher uploads a photo of a handwritten call-out form **or a digitally-fil
 │    POST /create-map                    — CalTopo incident map (§7)  │
 │    POST /create-doc                    — Google Doc working notes,  │
 │                                          dispatcher OAuth (§7b)     │
+│    GET  /map-config                    — Staging map tiles          │
 │    POST /apply-staging-override        — Dispatcher staging         │
 │                                          override (§6)              │
 │                                                                     │
@@ -133,7 +134,7 @@ Served as a static file by FastAPI. The dispatcher interacts with four phases:
 1. **Sign-in** — Google Sign-In (GSI) library handles the OAuth flow and returns a Google ID token to the browser. The token is sent as a Bearer header on every API call.
 2. **Upload** — JPEG photo of the handwritten call-out form, uploaded via multipart form POST to `/ocr`.
 3. **Review** — Extracted text appears in an editable textarea. An amber warning banner prompts the dispatcher to verify all checkboxes (Q1–Q12) against the original photo before dispatching.
-4. **Dispatch** — Two primary dispatch buttons in workflow order: **Create Incident Map** → **Everbridge + Slack + D4H** (one combined button — sends the EB notification, creates the Slack incident channel, and creates the D4H incident record together). The EB+Slack+D4H button is gated until the Map is created so the CalTopo URL is available for the Slack welcome message. A separate **Override Staging Location** panel (address / lat-lng / UTM input modes) sits below the textarea — promotes a dispatcher-chosen location to entry #1 in the Recommendations list and CP marker on the CalTopo map. Helper / reference buttons: **View in D4H** (opens generic D4H incidents page — manual reference; the auto-create + per-YES sync runs server-side regardless of this click), **Google Maps** (LKP deep link), **Google Doc** (working notes).
+4. **Dispatch** — Two primary dispatch buttons in workflow order: **Create Incident Map** → **Everbridge + Slack + D4H** (one combined button — sends the EB notification, creates the Slack incident channel, and creates the D4H incident record together). The EB+Slack+D4H button is gated until the Map is created so the CalTopo URL is available for the Slack welcome message. The **Choose Staging Location** panel sits below the textarea: a Leaflet map and a list of the same places (recommendations, officer entry, Richey and the Sheriff's Office, search results). Choosing one promotes it to entry #1 in the Recommendations list and the CP marker on the CalTopo map. If the map code fails, the panel falls back to the older text controls (`#override-text-controls`). Helper / reference buttons: **View in D4H** (opens generic D4H incidents page — manual reference; the auto-create + per-YES sync runs server-side regardless of this click), **Google Maps** (LKP deep link), **Google Doc** (working notes).
 
 **Why plain HTML/JS:** No build toolchain to maintain. The dispatcher UI is intentionally simple — this is an operational tool used under time pressure, not a consumer app.
 
@@ -667,7 +668,9 @@ Firestore-backed per-user rate limiter (`backend/rate_limit.py`) — `check_rate
 
 **Global daily cap:** 200 requests/day across all users (env var `OCR_DAILY_GLOBAL_CAP`) — the hard ceiling protecting project budget. Excess returns HTTP 503 (reason hidden from caller); per-user exceeded returns HTTP 429 with `Retry-After`.
 
-**Endpoints with rate-limit gating** (call `check_rate_limits(email)`): `/ocr`, `/create-map`, `/create-doc`, `/apply-staging-override`, `/everbridge-groups`, `/everbridge-contacts`, `/send-notification`, `/incident-status/{id}`, `/dispatch-status/{id}`, `/confirm-draft-sent/{id}`, `/close-incident-polling/{id}`. The OIDC-only Cloud Tasks endpoints (`/poll-incident`, `/d4h-sync-yes`, `/delete-template`) are NOT rate-limited — they're internal and queue-paced.
+**Endpoints with rate-limit gating** (call `check_rate_limits(email)`): `/ocr`, `/create-map`, `/create-doc`, `/everbridge-groups`, `/everbridge-contacts`, `/send-notification`, `/incident-status/{id}`, `/dispatch-status/{id}`, `/confirm-draft-sent/{id}`, `/close-incident-polling/{id}`. The OIDC-only Cloud Tasks endpoints (`/poll-incident`, `/d4h-sync-yes`, `/delete-template`) are NOT rate-limited — they're internal and queue-paced.
+
+**Staging-map lookups are counted apart.** `/apply-staging-override` calls `check_lookup_limits(email)` instead: 20 a minute, 120 an hour, 300 a day, in its own per-user document (`<hash>-lookup`), and it does not touch the global cap. The limits above are shared with `/send-notification`, so counting map searches there would let five looks around the map block the dispatch. `/map-config` is not rate-limited: it returns one string and calls nothing.
 
 **Firestore collections used by the limiter:**
 - `ocr_rate_limits` — per-user windows (doc ID = SHA-256 hash of email, truncated to 16 chars; never the raw email)

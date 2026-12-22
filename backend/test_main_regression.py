@@ -1734,7 +1734,7 @@ class TestSummaryTintWiring:
     LEGEND = (
         "Edit freely: your edit goes into the incident record",
         "Changes here require manual edit of CalTopo marker location",
-        "Do not type: use Address Override",
+        "Do not type: use the staging map",
     )
 
     @staticmethod
@@ -11447,7 +11447,7 @@ class TestOverrideZeroResultOutcome:
         body = self._handler_body()
         for key in ('"outcome": _outcome',
                     '"resolved_locality": resolved_locality or ""',
-                    '"search_radius_m": _OVERRIDE_OVERPASS_RADIUS_M'):
+                    '"search_radius_m": search_radius_m'):
             assert key in body, f"response no longer carries {key}"
 
     @staticmethod

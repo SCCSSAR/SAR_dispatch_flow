@@ -1243,7 +1243,7 @@
         <div class="smap-now" id="smap-now"></div>
         <form class="smap-search" id="smap-search" role="search">
           <input type="text" id="smap-query" maxlength="200" autocomplete="off" enterkeyhint="search"
-                 placeholder="Address, lat/lng or UTM"
+                 placeholder="Address, lat/lng, UTM"
                  aria-label="Search for a staging location by address, latitude and longitude, or UTM">
           <button type="submit" class="smap-btn" id="smap-find">Search</button>
         </form>
@@ -3721,7 +3721,7 @@
   // link and the CalTopo data still change together or not at all (ops#873).
   //
   // Three layers can fail on their own:
-  //   street tiles  -> the aerial photo takes over
+  //   street tiles  -> the USGS street map takes over
   //   map library   -> the list, the search and the links still work
   //   this code     -> _smapFail() brings back the text controls
   // ---------------------------------------------------------------------------
@@ -3732,13 +3732,16 @@
   // USGS publishes real imagery to zoom 16 here; past that Leaflet enlarges it.
   const _SMAP_AERIAL_URL =
     "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}";
+  // The street map when no Geoapify tiles key is set, or when Geoapify is down.
+  const _SMAP_USGS_STREETS_URL =
+    "https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}";
   // Attribution is a licence condition of all three street-map parties.
   const _SMAP_STREETS_CREDIT =
     'Powered by <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a> | ' +
     '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a> | ' +
     '<a href="https://openmaptiles.org/" target="_blank" rel="noopener">© OpenMapTiles</a>';
-  const _SMAP_AERIAL_CREDIT =
-    'Aerial: <a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank" rel="noopener">USGS The National Map</a>';
+  const _SMAP_USGS_CREDIT =
+    'Map: <a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank" rel="noopener">USGS The National Map</a>';
 
   const _smap = {
     on: false,         // the map UI is in charge (false = text controls)
@@ -3948,7 +3951,6 @@
 
   function _smapUndo() {
     if (_overrideLocked || _smap.busy) return;
-    _smap.used = null;
     _smap.selectedId = null;
     _overrideRevertTextareaAndMapData();
     _overrideResetUI();
@@ -4282,31 +4284,25 @@
 
   // Push overlapping pins apart so every number can be read. `pts` are screen
   // positions; returns how far to draw each pin from its true position.
-  function _smapSpread(pts, gap = 27, limit = 40) {
-    const at = pts.map((p) => ({ x: p.x, y: p.y }));
-    for (let round = 0; round < 80; round += 1) {
-      let moved = false;
-      for (let i = 0; i < at.length; i += 1) {
-        for (let j = i + 1; j < at.length; j += 1) {
-          let dx = at[j].x - at[i].x, dy = at[j].y - at[i].y;
-          let d = Math.hypot(dx, dy);
-          if (d >= gap - 0.5) continue;
-          if (d < 0.01) { dx = Math.cos(i + j); dy = Math.sin(i + j); d = 1; }
-          const push = (gap - Math.min(d, gap)) / 2 / d;
-          at[i].x -= dx * push; at[i].y -= dy * push;
-          at[j].x += dx * push; at[j].y += dy * push;
-          moved = true;
+  function _smapSpread(pts, gap = 27) {
+    // Each pin takes the nearest free spot at or above its true position.
+    // Never below it: the LKP label hangs there. Worked out in list order, so
+    // selecting a place does not make the pins jump.
+    const placed = [];
+    const room = (x, y) => Math.min(...placed.map((q) => Math.hypot(q.x - x, q.y - y)), Infinity);
+    return pts.map((p) => {
+      let best = { x: 0, y: 0 }, most = room(p.x, p.y);
+      for (let r = 14; r <= 63 && most < gap; r += 7) {
+        for (let k = 0; k <= 12 && most < gap; k += 1) {
+          // Straight up first, then further to each side.
+          const a = -Math.PI / 2 + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * Math.PI / 12;
+          const x = Math.round(r * Math.cos(a)), y = Math.round(r * Math.sin(a));
+          const free = room(p.x + x, p.y + y);
+          if (free > most) { most = free; best = { x, y }; }
         }
       }
-      // Never down: the LKP label hangs below its point.
-      at.forEach((a, i) => { a.y = Math.min(a.y, pts[i].y + 4); });
-      if (!moved) break;
-    }
-    return at.map((a, i) => {
-      const x = a.x - pts[i].x, y = a.y - pts[i].y;
-      const d = Math.hypot(x, y);
-      const k = d > limit ? limit / d : 1;
-      return d < 3 ? { x: 0, y: 0 } : { x: Math.round(x * k), y: Math.round(y * k) };
+      placed.push({ x: p.x + best.x, y: p.y + best.y });
+      return best;
     });
   }
 
@@ -4395,15 +4391,11 @@
   function _smapSetLayer(name) {
     const m = _smap.map;
     if (!m) return;
-    if (name === "streets" && !_smap.layers.streets) name = "aerial";
     Object.entries(_smap.layers).forEach(([k, l]) => {
-      if (!l) return;
       if (k === name) l.addTo(m); else l.remove();
     });
     _smap.layer = name;
-    const btn = _smapEl("smap-layer");
-    btn.textContent = name === "streets" ? "Aerial" : "Streets";
-    btn.hidden = !_smap.layers.streets;
+    _smapEl("smap-layer").textContent = name === "streets" ? "Aerial" : "Streets";
   }
 
   function _smapCloseUp(p) {
@@ -4481,22 +4473,24 @@
       worldCopyJump: true,
     });
     m.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
-    const aerial = L.tileLayer(_SMAP_AERIAL_URL, { maxNativeZoom: 16, maxZoom: 19, attribution: _SMAP_AERIAL_CREDIT });
+    const aerial = L.tileLayer(_SMAP_AERIAL_URL, { maxNativeZoom: 16, maxZoom: 19, attribution: _SMAP_USGS_CREDIT });
+    const usgs = L.tileLayer(_SMAP_USGS_STREETS_URL, { maxNativeZoom: 16, maxZoom: 19, attribution: _SMAP_USGS_CREDIT });
     const streets = streetsUrl
       ? L.tileLayer(streetsUrl.replace("{r}", L.Browser.retina ? "@2x" : ""), { maxZoom: 19, attribution: _SMAP_STREETS_CREDIT })
-      : null;
+      : usgs;
     _smap.layers = { streets, aerial };
-    if (streets) {
-      let bad = 0, good = 0;
-      streets.on("tileload", () => { good += 1; });
+    if (streets !== usgs) {
+      let bad = 0;
       streets.on("tileerror", () => {
         bad += 1;
-        if (bad >= 4 && !good && _smap.layers.streets) {
-          streets.remove();
-          _smap.layers.streets = null;
-          _smapSetLayer("aerial");
-          _smapSay("The street map did not load, so this is the aerial photo. Everything else works.", "is-warn");
-        }
+        // Counted alone, not against good tiles: Geoapify's cache answers for
+        // popular tiles even when the key is dead, which leaves holes. Bad key, spent quota or an outage. Swap the map, say nothing: the
+        // dispatcher still has streets and has nothing to do about it.
+        if (bad < 4 || _smap.layers.streets === usgs) return;
+        console.warn("staging map: street tiles failed, using USGS");
+        streets.remove();
+        _smap.layers.streets = usgs;
+        if (_smap.layer === "streets") _smapSetLayer("streets");
       });
     }
     m.setView([37.35, -121.9], 11);

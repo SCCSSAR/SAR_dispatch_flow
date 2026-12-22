@@ -6677,7 +6677,7 @@ async def create_map(
                     f"Only a corrected form clears this:\n"
                     f"• Fix the street name on the original intake form and resubmit it "
                     f"to Dispatch Turbo.\n\n"
-                    f"“Apply Override” will NOT clear this warning — it moves staging "
+                    f"The staging map will NOT clear this warning — it moves staging "
                     f"only, and the LKP marker stays in {_resolved or 'the wrong city'}.\n\n"
                     f"Create the map anyway only if “{_resolved}” is correct."
                 ),
@@ -6999,14 +6999,16 @@ async def map_config(
     requests at a time and one map view is 15 to 30 tiles, so looking at the map
     could hold up a dispatch.
 
-    GEOAPIFY_TILES_API_KEY, when set, is a separate key that can be limited to
-    this site's address in the Geoapify console. Without it the browser gets
-    the Places key; that key can spend free-tier credits and nothing else.
+    That key is GEOAPIFY_TILES_API_KEY and ONLY that one. It never falls back to
+    GEOAPIFY_API_KEY: every dispatcher's browser can read what this returns, and
+    the staging search runs on that key's daily credits, so sharing it would let
+    map viewing switch the staging search off. Limit the tiles key to this
+    site's address in the Geoapify console.
 
-    `streets_url` is null when no key is configured. The map then shows the
-    aerial photo, which needs none.
+    `streets_url` is null until the key exists. The page then uses the USGS
+    street map, which needs none.
     """
-    key = os.environ.get("GEOAPIFY_TILES_API_KEY", "").strip() or _GEOAPIFY_API_KEY
+    key = os.environ.get("GEOAPIFY_TILES_API_KEY", "").strip()
     url = (
         f"https://maps.geoapify.com/v1/tile/{_MAP_STREET_STYLE}"
         f"/{{z}}/{{x}}/{{y}}{{r}}.png?apiKey={key}"
@@ -8886,7 +8888,7 @@ async def send_notification(
                         f"The {_stale_where} still says “{_stale_locality}”.\n\n"
                         f"Fix it:\n"
                         + (
-                            f"• Use “Apply Override” to set staging in "
+                            f"• Use the staging map to set staging in "
                             f"{_requested_locality or 'the right city'}, then send again.\n"
                             if _stale_where == "staging address"
                             else f"• Edit the {_stale_where} to remove “{_stale_locality}”, "

@@ -1525,7 +1525,7 @@ class TestMapGateRemedyIsAchievable:
     def test_override_is_not_offered_as_a_fix(self):
         msg = self._map_gate_message()
         assert "will NOT clear this warning" in msg, (
-            "the map gate no longer states that Apply Override cannot clear it — "
+            "the map gate no longer states that the staging map cannot clear it — "
             "a dispatcher will override repeatedly and keep getting the same modal"
         )
 
@@ -1552,7 +1552,7 @@ class TestMapGateRemedyIsAchievable:
         start = src.find('"code": "stale_locality"')
         end = src.find("},\n                )", start)
         dispatch_msg = src[start:end]
-        assert "Apply Override" in dispatch_msg, (
+        assert "Use the staging map" in dispatch_msg, (
             "the dispatch gate dropped the override remedy — there it DOES clear "
             "the condition, and removing it would send the dispatcher to the "
             "slower fix for no reason"
