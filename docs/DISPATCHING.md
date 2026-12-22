@@ -132,6 +132,8 @@ nothing and go on.
 
 The summary, the Slack link and the CalTopo marker change together. **Back to original**
 puts the app's first recommendation back and keeps your other edits to the summary.
+Edits typed into the numbered recommendations are the exception: the app rebuilds that
+list each time, and tells you when it does.
 If the form's LKP could not be found, the list has only the two SAR sites. Search for a
 place or tap the map, then select **Use this staging**.
 

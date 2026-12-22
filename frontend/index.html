@@ -2333,7 +2333,8 @@
     if (!re.test(text)) {
       return text + (text.endsWith("\n") ? "" : "\n") + newBlock;
     }
-    return text.replace(re, `$1${newBlock}\n$2`);
+    // A function, because "$1" or "$&" inside a place name is a pattern here.
+    return text.replace(re, (_, log, end) => `${log}${newBlock}\n${end}`);
   }
 
   function _ebParseDispatcherLastName(dispatcher) {
@@ -2832,71 +2833,30 @@
     let out = taValue;
 
     // Step 1: replace ALL Staging Area for Resources: lines.
-    out = out.replace(
-      /^Staging Area for Resources:.*$/gm,
-      `Staging Area for Resources: ${newBareLine}`
-    );
+    out = _withStagingLine(out, `Staging Area for Resources: ${newBareLine}`);
 
     // Step 2: rebuild the numbered Recommendations list (Full section only).
     // Production header is "Staging Area Recommendations:"; sample mode uses
     // "Staging Recommendations (quality-ranked, top-to-bottom):". Match either.
-    const recHeaderRe = /^(Staging (?:Area )?Recommendations(?:\s*\(quality-ranked, top-to-bottom\))?:\s*)$/m;
-    const headerMatch = out.match(recHeaderRe);
-    if (!headerMatch) {
+    const section = _stagingSection(out);
+    if (!section) {
       // The form had no usable LKP, so the app made no list. Slack reads "1.",
       // so without a list the choice would never reach the responders. It goes
       // before the range rings, whose own "1." would be read first.
-      const section = `Staging Area Recommendations:\n1. ${newNumberedItem}\n`;
+      const added = `Staging Area Recommendations:\n1. ${newNumberedItem}\n`;
       const rings = out.search(/^LPB Range Ring Analysis/m);
       return rings === -1
-        ? `${out}${out.endsWith("\n") ? "" : "\n"}---\n${section}`
-        : `${out.slice(0, rings)}${section}---\n${out.slice(rings)}`;
+        ? `${out}${out.endsWith("\n") ? "" : "\n"}---\n${added}`
+        : `${out.slice(0, rings)}${added}---\n${out.slice(rings)}`;
     }
-    if (headerMatch) {
-      const headerLine = headerMatch[0];
-      const headerStart = headerMatch.index;
-      const headerEnd = headerStart + headerLine.length;
-      const after = out.slice(headerEnd + 1);  // skip the trailing newline
-      const numberedLineRe = /^(\d+)\.\s+(.*)$/;
-      const lines = after.split("\n");
-      const blockLines = [];
-      let consumed = 0;
-      for (const ln of lines) {
-        if (numberedLineRe.test(ln)) {
-          blockLines.push(ln);
-          consumed += ln.length + 1;  // +1 for the newline
-        } else if (blockLines.length === 0 && ln.trim() === "") {
-          // Allow ONE leading blank line between header and first item.
-          consumed += ln.length + 1;
-          continue;
-        } else {
-          break;
-        }
-      }
-      // Parse existing entries — from the PRISTINE snapshot when one is given,
-      // so iterating picks rebuilds the original list instead of eroding it.
-      // Positions/consumption stay measured against `out`, which is where the
-      // rebuilt block is written back.
-      let entryLines = blockLines;
-      if (pristineText) {
-        const pHeader = pristineText.match(recHeaderRe);
-        if (pHeader) {
-          const pAfter = pristineText.slice(pHeader.index + pHeader[0].length + 1);
-          const collected = [];
-          for (const ln of pAfter.split("\n")) {
-            if (numberedLineRe.test(ln)) collected.push(ln);
-            else if (collected.length === 0 && ln.trim() === "") continue;
-            else break;
-          }
-          if (collected.length) entryLines = collected;
-        }
-      }
-      // Parse existing entries.
+    {
+      // Entries come from the PRISTINE summary when one is given, so iterating
+      // picks rebuilds the original list instead of eroding it.
+      const pristine = pristineText ? _stagingSection(pristineText) : null;
+      const entryLines = pristine && pristine.items.length ? pristine.items : section.items;
       const existing = entryLines.map((ln) => {
-        const m = ln.match(numberedLineRe);
-        const text = m ? m[2] : ln;
-        const isOfficer = text.includes(_OFFICER_OVERRIDE_LABEL);
-        return { text, isOfficer };
+        const text = ln.replace(/^\d+\.\s+/, "").trim();
+        return { text, isOfficer: text.includes(_OFFICER_OVERRIDE_LABEL) };
       });
       // Build new list: dispatcher entry first, then existing entries minus
       // any that already have the dispatcher label (defensive against double-
@@ -2918,22 +2878,12 @@
         if (dropIdx === -1) break;  // can't drop further (all are special)
         newList.splice(dropIdx, 1);
       }
-      // Append a trailing newline so the output preserves the blank line
-      // that typically separates the numbered list from the next section
-      // (e.g. "Koester (Hiker, IPP=LKP):"). The suffix starts at the blank-
-      // line's newline, so prefix(\n) + rebuilt(\n) + suffix(\n+Koester)
-      // produces the original double-newline separator. If there is no
-      // blank line after (e.g. EOF or another section starting immediately),
-      // the cost is one cosmetically harmless extra newline.
-      const rebuilt = newList.map((e, idx) => `${idx + 1}. ${e.text}`).join("\n") + "\n";
-      const blockText = (blockLines.length === 0)
-        ? `\n${rebuilt}`
-        : (lines[0] === "" ? `\n${rebuilt}` : rebuilt);
-      out = out.slice(0, headerEnd + 1) +
-            blockText +
-            (consumed > 0 ? out.slice(headerEnd + 1 + consumed) : after);
+      // Lines the dispatcher typed inside the list follow it: a note between two
+      // entries must not stop the renumbering, or two entries share a number.
+      const rebuilt = newList.map((e, idx) => `${idx + 1}. ${e.text}`).concat(section.extra).join("\n");
+      const gap = /^\n[ \t]*\n/.test(out.slice(section.headEnd)) ? "\n\n" : "\n";
+      out = out.slice(0, section.headEnd) + gap + rebuilt + out.slice(section.end);
     }
-
 
     return out;
   }
@@ -2958,19 +2908,72 @@
     );
   }
 
-  // The recommendations block: heading through its last numbered line. Lines a
-  // dispatcher typed in between are `extra`. It ends at --- or the next heading.
+  // The recommendations block: heading through its last numbered entry. Lines a
+  // dispatcher typed in between are `extra`, never the end of the list: stopping
+  // at one leaves the old entries below the new ones. A second "1." is the range
+  // rings, whose heading may have been deleted.
   function _stagingSection(text) {
     const head = text.match(/^Staging (?:Area )?Recommendations(?:\s*\(quality-ranked, top-to-bottom\))?:[ \t]*$/m);
     if (!head) return null;
-    let at = head.index + head[0].length, end = at, extra = [], pending = [];
+    const headEnd = head.index + head[0].length, items = [];
+    let at = headEnd, end = at, extra = [], pending = [];
     for (const ln of text.slice(at + 1).split("\n")) {
-      if (/^---/.test(ln) || /^[A-Z][^\n]*:[ \t]*$/.test(ln)) break;
+      if (/^(?:LPB|Koester|Event Log|Initial Incident)\b/.test(ln)) break;
+      const n = ln.match(/^(\d+)\.\s/);
+      if (n && items.length && Number(n[1]) === 1) break;
       at += 1 + ln.length;
-      if (/^\d+\.\s/.test(ln)) { end = at; extra = extra.concat(pending); pending = []; }
+      if (n) { end = at; items.push(ln); extra = extra.concat(pending); pending = []; }
       else if (ln.trim()) pending.push(ln);
     }
-    return { start: head.index, end, extra };
+    // Half of a split "1." line is ours, and a typed --- would cut the list.
+    extra = extra.filter((ln) => !ln.includes(_DISPATCHER_OVERRIDE_LABEL) && !/^---/.test(ln));
+    return { start: head.index, headEnd, end, items, extra };
+  }
+
+  // Every "Staging Area for Resources:" line, or a new one if it was deleted.
+  function _withStagingLine(text, line) {
+    const re = /^Staging Area for Resources:.*$/gm;
+    if (text.search(re) !== -1) return text.replace(re, () => line);
+    const at = text.search(/^(?:CalTopo Map ID:|Dispatcher:|---)/m);
+    return at === -1 ? `${line}\n${text}` : `${text.slice(0, at)}${line}\n${text.slice(at)}`;
+  }
+
+  // Puts back a list heading deleted since the last choice. Without it the old
+  // entries look like typed text, and the first of them would go to Slack.
+  function _withStagingHeading(text, committedText) {
+    const then = _stagingSection(committedText || "");
+    if (!then || _stagingSection(text)) return text;
+    const lines = text.split("\n");
+    let at = lines.findIndex((ln) => /^\d+\.\s/.test(ln) && then.items.some((item) => item.startsWith(ln.trim())));
+    if (at === -1) return text;
+    for (let i = at; i >= 0 && !/^---/.test(lines[i]); i -= 1) if (/^1\.\s/.test(lines[i])) at = i;
+    lines.splice(at, 0, committedText.slice(then.start, then.headEnd));
+    return lines.join("\n");
+  }
+
+  // Numbered entries are rebuilt on every choice and on undo. True when the
+  // dispatcher retyped any since the last choice, so the page can say so.
+  function _overrideListRetyped(live, backup) {
+    if (!backup || !backup.committedText || live === backup.committedText) return false;
+    const now = _stagingSection(live), then = _stagingSection(backup.committedText);
+    return !now || !then || now.items.join("\n") !== then.items.join("\n");
+  }
+
+  // What Slack would send instead of the choice, or "" when it sends the choice.
+  // Slack reads the first line starting "1.", which a typed line can take over.
+  function _overrideSlackClash() {
+    if (!_dispatcherStagingOverride) return "";
+    const sent = parseOcrResult(document.getElementById("result-text").value).stagingRec || "";
+    return sent === _overrideExpectedRec() ? "" : sent || "nothing";
+  }
+
+  function _overrideClashText(sent) {
+    return `Slack would send "${sent}", because another line that starts with "1." comes first in the summary. ` +
+      `Delete that line, or its number. The dispatch buttons stop until you do.`;
+  }
+
+  function _overrideExpectedRec() {
+    return parseOcrResult(`1. ${_dispatcherStagingOverride.address}`).stagingRec;
   }
 
   // The summary with the original staging back in it. Whatever the dispatcher
@@ -2982,17 +2985,28 @@
     const lineRe = /^Staging Area for Resources:.*$/m;
     const wasLine = was.match(lineRe), old = _stagingSection(was);
     let out = _removeOverrideEventLogEntries(live);
-    if (wasLine) out = out.replace(/^Staging Area for Resources:.*$/gm, () => wasLine[0]);
+    out = wasLine ? _withStagingLine(out, wasLine[0]) : out.replace(/^Staging Area for Resources:.*\n?/gm, "");
+    out = _withStagingHeading(out, backup.committedText);
     const cur = _stagingSection(out);
-    if (!cur) return old ? was : out;   // the heading was deleted by hand
+    if (!cur) {
+      if (!old) return out;
+      const block = [was.slice(old.start, old.headEnd), ...old.items].join("\n");
+      const rings = out.search(/^LPB Range Ring Analysis/m);
+      return rings === -1 ? `${out}${out.endsWith("\n") ? "" : "\n"}---\n${block}\n`
+                          : `${out.slice(0, rings)}${block}\n---\n${out.slice(rings)}`;
+    }
     let before = out.slice(0, cur.start), after = out.slice(cur.end);
-    const keep = cur.extra.filter((ln) => !old || !old.extra.includes(ln));
-    if (old) return before + [was.slice(old.start, old.end), ...keep].join("\n") + after;
+    // Only the numbered entries come from the backup. Typed lines come from the
+    // live text, so none is doubled, and one deleted since does not return.
+    if (old) {
+      const top = was.slice(old.start, old.headEnd) + (/^\n[ \t]*\n/.test(was.slice(old.headEnd)) ? "\n" : "");
+      return before + [top, ...old.items, ...cur.extra].join("\n") + after;
+    }
     // The choice added this section, with one --- of its own. Take both away.
     after = after.replace(/^\n/, "");
     if (/^---[ \t]*\n/.test(after)) after = after.replace(/^---[ \t]*\n/, "");
     else before = before.replace(/\n---[ \t]*\n$/, "\n");
-    return before + keep.map((ln) => ln + "\n").join("") + after;
+    return before + cur.extra.map((ln) => ln + "\n").join("") + after;
   }
 
   // A map needs one point: the LKP, or staging chosen for a form with no LKP.
@@ -3121,7 +3135,12 @@
        // em-dash is the responders' Slack maps-link query. Filtered on BOTH the
        // type and the label because the two surfaces are populated independently.
        .filter((r) => r.type !== "dispatcher" &&
-                      !r.text.includes(_DISPATCHER_OVERRIDE_LABEL));
+                      !r.text.includes(_DISPATCHER_OVERRIDE_LABEL))
+       // Typed over by hand: the text is a new place, the coordinates are not.
+       .filter((r) => {
+         const was = _smap.ocr.find((o) => o.n === r.n);
+         return !was || was.text.split(" — ")[0].trim() === r.text.split(" — ")[0].trim();
+       });
   }
 
   // Issue #414 — apply the pick-list cap, reserving the last slot for an
@@ -3357,6 +3376,7 @@
     const primaryBtn = document.createElement("button");
     primaryBtn.type = "button";
     primaryBtn.textContent = "Use this";
+    primaryBtn.disabled = _overrideLocked;
     primaryBtn.addEventListener("click", () => {
       _overrideCommit({
         address: primary.address,
@@ -3389,6 +3409,7 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.textContent = "Use this instead";
+      btn.disabled = _overrideLocked;
       btn.addEventListener("click", () => {
         _overrideCommit({
           address: n.display,
@@ -3410,7 +3431,9 @@
   // a location rather than promoting an existing one.
   function _overrideCommit(picked, eventNameSuggestion, mode, source) {
     const ta = document.getElementById("result-text");
-    if (!ta) return;
+    // A lookup can answer after a dispatch step has locked staging, so the
+    // check is here, not only on the buttons.
+    if (!ta || _overrideLocked) return;
 
     // Only snapshot the backup on the FIRST commit per incident — if the
     // dispatcher iterates (Apply X → Apply Y without intermediate Clear),
@@ -3435,7 +3458,7 @@
         ocrText: ta.value,
         mapDataStaging: _rawMapData && Array.isArray(_rawMapData.staging)
           ? JSON.parse(JSON.stringify(_rawMapData.staging))
-          : null,
+          : (_rawMapData ? [] : null),   // or undo leaves the choice in CalTopo
         stagingSnapshot: _stagingWrittenByTurbo,
       };
     }
@@ -3607,11 +3630,20 @@
     ta.value = newText;
     _stagingSnapshotRecord();
     _stagingOverrideBackup.committedText = ta.value;
+    // Record what Slack SHOULD send, so the guard stops the dispatch buttons
+    // until the line that took its place is gone.
+    const clash = _overrideSlackClash();
+    _smap.clash = !!clash;
+    if (clash) {
+      _stagingWrittenByTurbo.rec = _stagingSnapshotOf(`1. ${_dispatcherStagingOverride.address}`).rec;
+      _stagingWrittenByTurbo.clash = _overrideClashText(clash);
+    }
     _showIncidentMapButton();
     _rawOcrText = newText;
 
     _overrideClearResults();
-    _overrideShowStatus(alertMessage, "is-success");
+    if (clash) _overrideShowStatus(_overrideClashText(clash), "is-error");
+    else _overrideShowStatus(alertMessage, "is-success");
     const apply = document.getElementById("override-apply-btn");
     const clear = document.getElementById("override-clear-btn");
     if (apply) apply.style.display = "none";
@@ -3772,7 +3804,7 @@
     } catch (err) {
       _overrideShowStatus("Network error — check your connection and try again.", "is-error");
     } finally {
-      if (apply) { apply.disabled = false; apply.textContent = "Apply Override"; }
+      if (apply) { apply.disabled = _overrideLocked; apply.textContent = "Apply Override"; }
     }
   }
 
@@ -3963,16 +3995,11 @@
 
   // The numbered recommendation lines of a summary, as {n, text}.
   function _smapRecLines(text) {
-    const head = String(text || "").match(
-      /^Staging (?:Area )?Recommendations(?:\s*\(quality-ranked, top-to-bottom\))?:[ \t]*$/m);
-    if (!head) return [];
-    const out = [];
-    for (const ln of text.slice(head.index + head[0].length + 1).split("\n")) {
+    const section = _stagingSection(String(text || ""));
+    return (section ? section.items : []).map((ln) => {
       const m = ln.match(/^(\d+)\.\s+(.*)$/);
-      if (m) out.push({ n: Number(m[1]), text: m[2].trim() });
-      else if (out.length || ln.trim()) break;
-    }
-    return out;
+      return m ? { n: Number(m[1]), text: m[2].trim() } : null;
+    }).filter(Boolean);
   }
 
   // Pair each recommendation with its coordinates by NUMBER. The backend drops
@@ -4055,14 +4082,21 @@
 
   // --- actions --------------------------------------------------------------
 
-  const _SMAP_IDLE = "Choose a pin or a row, search, or tap a spot on the map. Staging changes only when you choose Use this staging.";
+  // Without the map picture there is nothing to tap.
+  function _smapTap(withMap, without) {
+    return _smapEl("smap").classList.contains("smap-nomap") ? without : withMap;
+  }
+
+  function _smapIdle() {
+    return `Choose ${_smapTap("a pin or a row, search, or tap a spot on the map", "a row, or search")}. Staging changes only when you choose Use this staging.`;
+  }
 
   function _smapSay(message, level) {
     _smap.status = message ? { message, level: level || "is-info" } : null;
     const el = _smapEl("smap-status");
     if (!el) return;
     el.className = "smap-status " + (message ? (level || "is-info") : "is-info is-idle");
-    el.textContent = message || _SMAP_IDLE;
+    el.textContent = message || _smapIdle();
   }
 
   // The name to show for the place in force: what responders get, which for an
@@ -4075,6 +4109,7 @@
     if (_overrideLocked || !_smapHasPos(place)) return;
     if (place.asWritten) place = Object.assign({}, place, { address: place.lkpAddress, swapped: true, asWritten: false });
     _smap.picks += 1;
+    const retyped = _overrideListRetyped(_smapEl("result-text").value, _stagingOverrideBackup);
     _smap.used = place;
     _smap.selectedId = place.id;
     if (place.kind === "rec" || place.kind === "officer") {
@@ -4084,20 +4119,31 @@
                       null, place.mode,
                       { label: place.via, cityNote: place.cityNote || "" });
     }
-    _smapSay(`Staging is now ${_smapSentName(place)}. The summary, the Slack link and CalTopo use it.`, "is-success");
+    _smapSayUsed(place, retyped ? ` ${_SMAP_RETYPED}` : "");
+  }
+
+  const _SMAP_RETYPED = "The recommendations list was rebuilt, so changes typed in it are gone.";
+
+  function _smapSayUsed(place, more) {
+    const clash = _overrideSlackClash();
+    _smap.clash = !!clash;
+    if (clash) _smapSay(_overrideClashText(clash), "is-error");
+    else _smapSay(`Staging is now ${_smapSentName(place)}. The summary, the Slack link and CalTopo use it.${more || ""}`,
+                  more ? "is-warn" : "is-success");
   }
 
   function _smapUndo() {
     if (_overrideLocked) return;
     _smap.selectedId = null;
     const ta = _smapEl("result-text");
-    // With the list's heading deleted there is nothing to put the list back into,
-    // so the whole summary goes back.
-    const whole = ta.value !== _stagingOverrideBackup.committedText && !_stagingSection(ta.value);
+    const retyped = _overrideListRetyped(ta.value, _stagingOverrideBackup);
     _overrideRevertTextareaAndMapData();
     _overrideResetUI();
-    if (whole) _smapSay("The original staging is back. The list's heading was deleted, so edits made after your last choice are gone. Check the summary.", "is-warn");
-    else _smapSay("The original staging is back. Your other edits to the summary are kept.", "is-info");
+    _smap.clash = false;
+    const now = _stagingSnapshotOf(ta.value);
+    const back = now.rec || now.line ? "The original staging is back." : "Your choice is removed, so there is no staging yet.";
+    if (retyped) _smapSay(`${back} ${_SMAP_RETYPED} Your other edits are kept.`, "is-warn");
+    else _smapSay(`${back} Your other edits to the summary are kept.`, "is-info");
     if (document.activeElement === document.body) _smapEl("smap-card").focus({ preventScroll: true });
   }
 
@@ -4165,7 +4211,7 @@
     const away = _turnedAwayMessage("Search not done", err);
     if (away) return away;
     if (err.status === 422) {
-      return "That address was not found. Add the city, check the spelling, or tap the spot on the map.";
+      return `That address was not found. ${_smapTap("Add the city, check the spelling, or tap the spot on the map.", "Add the city or check the spelling.")}`;
     }
     if (err.status === 400) {
       return mode === "utm"
@@ -4173,6 +4219,11 @@
         : "That search could not be read. Type an address, a latitude and longitude, or a UTM position.";
     }
     return "Search not done: the app had a problem. Try again. You can still use any place in the list.";
+  }
+
+  function _smapNext() {
+    const p = _smapPlaces().find((q) => q.id === _smap.selectedId);
+    return p && p.inUse ? " It is already the staging." : " Nothing changes until you choose Use this staging.";
   }
 
   function _smapTakeResult(result, how, moved) {
@@ -4220,7 +4271,7 @@
     const city = result.resolved_locality ? ` in ${result.resolved_locality}` : "";
     const range = result.search_radius_m || _SMAP_AREA_MIN_M;
     const bare = result.nearby_without_address
-      ? ` ${result.nearby_without_address} more ${result.nearby_without_address === 1 ? "has" : "have"} no street address: tap the spot on the map to use one.` : "";
+      ? ` ${result.nearby_without_address} more ${result.nearby_without_address === 1 ? "has" : "have"} no street address${_smapTap(": tap the spot on the map to use one", "")}.` : "";
     const down = result.nearby_ok === false
       ? " Nearby places could not be looked up, so there may be some. Search again to retry." : "";
     if (how.area) {
@@ -4229,14 +4280,14 @@
                     : `No new places with a street address in this area.${old}${bare || " Tap any spot to use it."}`,
                more ? "is-info" : "is-warn");
     } else if (site) {
-      _smapSay(`That is ${site.title}. Nothing changes until you choose Use this staging.`, "is-info");
+      _smapSay(`That is ${site.title}.${_smapNext()}`, "is-info");
     } else if (div) {
       _smapSay(`⚠ Found${city}, but it is ${div.distance_mi} mi (${div.distance_km} km) from the LKP. `
         + `Check that both are right. You can still use it.${down}`, "is-warn");
     } else {
       _smapSay((down ? `${how.via ? "Pin placed" : "Found"}${city}.${down}`
         : `${how.via ? "Pin placed" : "Found"}${city}, with ${more || "no"} other ${more === 1 ? "place" : "places"} within ${range} m.${old}${bare}`)
-        + ` Nothing changes until you choose Use this staging.`, down ? "is-warn" : "is-info");
+        + _smapNext(), down ? "is-warn" : "is-info");
     }
     _smapRefresh();
     // Leave the view alone when the answer is already in it: a map that jumps
@@ -4302,19 +4353,20 @@
       if (cur.sub && !cur.swapped) bits.push(cur.sub);
       if (cur.distM != null) bits.push(`${_smapDistanceText(cur.distM)} from the LKP`);
       text.append(_smapNode("span", "", bits.join(" · ")));
-      if (_stagingDivergedFrom(_stagingWrittenByTurbo, _smapEl("result-text").value)) {
+      if (_smapTypedOver()) {
         text.append(_smapNode("span", "is-warn",
-          "Staging was typed over in the summary, so the dispatch buttons will stop. Undo that edit, or choose the place here."));
+          _smap.clash ? "Slack would send a different place. The message below says which line to fix."
+            : "Staging was typed over in the summary, so the dispatch buttons will stop. Undo that edit, or choose another place here."));
       } else if (!_smapHasPos(cur)) {
         // CalTopo's red marker goes to the first entry that HAS coordinates.
         text.append(_smapNode("span", "is-warn",
-          "This place is not on the map, so CalTopo will mark a different one. Select Find on the map, or choose another place."));
+          "This place is not on the map, so CalTopo will not mark it. Select Find on the map, or choose another place."));
       } else if (cur.asWritten) {
         text.append(_smapNode("span", "is-warn",
           "These words are not an address. Select Use the LKP address, or choose another place."));
       }
     } else {
-      text.append(_smapNode("b", "", "No staging yet."), " Search, or tap a spot on the map.");
+      text.append(_smapNode("b", "", "No staging yet."), _smapTap(" Search, or tap a spot on the map.", " Search for a place."));
     }
     box.replaceChildren(text);
     if (_dispatcherStagingOverride) {
@@ -4435,7 +4487,7 @@
     }
     if (p.inUse && _dispatcherStagingOverride) {
       // On a phone the bar that confirms the choice is scrolled off the top.
-      out.push(_smapNode("p", "smap-phone-only", "The summary, the Slack link and CalTopo use this place."));
+      if (!_smapTypedOver()) out.push(_smapNode("p", "smap-phone-only", "The summary, the Slack link and CalTopo use this place."));
       const undo = _smapNode("button", "smap-btn smap-phone-only", "Back to original");
       undo.type = "button";
       undo.disabled = _overrideLocked;
@@ -4471,6 +4523,10 @@
     }
   }
 
+  function _smapTypedOver() {
+    return _stagingDivergedFrom(_stagingWrittenByTurbo, _smapEl("result-text").value);
+  }
+
   function _smapRefresh() {
     if (!_smap.on) return;
     try {
@@ -4478,6 +4534,12 @@
       if (!_dispatcherStagingOverride) _smap.used = null;
       if (_overrideLocked) _smapSay(_SMAP_LOCKED, "is-info");
       else if (_smap.status && _smap.status.message === _SMAP_LOCKED) _smapSay("");
+      if (_smap.clash && !_overrideLocked && _smap.used && !_overrideSlackClash()) {
+        _stagingWrittenByTurbo.clash = "";
+        _smapSayUsed(_smap.used);
+      }
+      // "Staging is now X" stops being true once X is typed over.
+      if (_smap.status && _smap.status.level === "is-success" && _smapTypedOver()) _smapSay("");
       const places = _smapPlaces();
       if (!places.some((p) => p.id === _smap.selectedId)) {
         const cur = places.find((p) => p.inUse);
@@ -4800,7 +4862,7 @@
     try {
       const panel = _smapEl("staging-override-panel");
       const seq = ++_smap.seq;
-      Object.assign(_smap, { on: true, found: [], used: null, selectedId: null, busy: false });
+      Object.assign(_smap, { on: true, found: [], used: null, selectedId: null, busy: false, clash: false });
       _smap.ocr = _smapPairOcr(_smapEl("result-text").value, _rawMapData && _rawMapData.staging);
       panel.classList.add("smap-on");
       panel.open = true;
@@ -5721,7 +5783,7 @@
   function _stagingGuardBlocks() {
     const ta = document.getElementById("result-text");
     if (!_stagingDivergedFrom(_stagingWrittenByTurbo, ta ? ta.value : "")) return false;
-    alert(
+    alert(_stagingWrittenByTurbo.clash ||
       "Staging was edited in the summary. Change it with \"Choose Staging " +
       "Location\" so the map and Slack follow.\n\nTo keep the original staging, undo your " +
       "edit to the \"Staging Area for Resources:\" line or to recommendation 1."

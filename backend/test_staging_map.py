@@ -351,7 +351,7 @@ class TestStagingMapCommit:
           const now = document.getElementById("smap-now").textContent;
           await document.getElementById("smap-card").querySelectorAll("button")[0].click(); await sleep(5);
           return { now, sent: calls[0].body.address, found: _smap.found.length };""")
-        assert "CalTopo will mark a different one" in r["now"]
+        assert "CalTopo will not mark it" in r["now"]
         assert r["sent"] == "260 E Santa Clara St, San Jose" and r["found"] == 1
 
     @pytest.mark.parametrize("a,b", [
@@ -396,6 +396,131 @@ class TestStagingMapCommit:
         assert nums == ["1", "2", "3", "4"], r
         assert "Dispatcher-specified" not in r and left in r
 
+    def test_a_note_typed_inside_the_list_is_kept_once_and_breaks_nothing(self):
+        r = _page("""await open(); ta().value = ta().value.replace("\\n3. ", "\\ngate code 1234\\n3. "); await ta().fire("change");
+          const before = _smapPlaces().filter((p) => p.kind !== "site").length;
+          pick("site-R"); use(); const a = ta().value; pick("rec-3"); use(); const b = ta().value;
+          ta().value = ta().value.replace("Agency: TEST", "Agency: FIXED PD"); await ta().fire("change");
+          document.getElementById("smap-undo").click(); return { before, texts: [a, b, ta().value] };""")
+        assert r["before"] == 4
+        for text, n in zip(r["texts"], (5, 4, 4)):
+            assert re.findall(r"^(\d+)\. ", text, re.M) == [str(i + 1) for i in range(n)], text
+            assert text.count("gate code 1234") == 1, text
+        assert "Agency: FIXED PD" in r["texts"][2]
+        direct = _page("""await open(); return _applyStagingOverrideToTextareaText(
+          TEXT.replace("\\n3. ", "\\ngate code 1234\\n3. "), { address: "1 A St" }, null, null);""")
+        assert direct.count("gate code 1234") == 1
+
+    BLOCKED = """const e = async (a, b) => { ta().value = ta().value.replace(a, b); await ta().fire("change"); };
+      const undo = () => document.getElementById("smap-undo").click(); await open();"""
+
+    @pytest.mark.parametrize("a,b,sent,fix", [
+        ("Agency:", "1. Call RP before rolling\nAgency:", "Call RP before rolling", ("1. Call RP", "Call RP")),
+        ("Staging Area Recommendations:\n", "", "260 E Santa Clara St, San Jose", ("1. 260", "260")),
+    ])
+    def test_says_so_when_slack_would_send_another_line(self, a, b, sent, fix):
+        """Two lines starting "1.": Slack reads the first, whichever it is."""
+        r = _page(self.BLOCKED + f"""await e({json.dumps(a)}, {json.dumps(b)}); pick("site-R"); use();
+          const bad = [state().slack, said(), state().blocked, alerts.at(-1), document.getElementById("smap-now").textContent]; await e({json.dumps(fix[0])}, {json.dumps(fix[1])});
+          return {{ bad, good: [state().slack, said(), state().blocked] }};""")
+        assert r["bad"][0] == sent and f'Slack would send "{sent}"' in r["bad"][1] and r["bad"][2] is True
+        assert r["bad"][3] == r["bad"][1] and "Undo that edit" not in r["bad"][4]
+        assert r["good"][0].startswith("Richey Training Center") and r["good"][2] is False
+        assert "Staging is now" in r["good"][1]
+
+    @pytest.mark.parametrize("a,b", [
+        ("Staging Area Recommendations:\n", ""), ("Staging Area Recommendations:", "Staging picks"),
+        ("\n3. ", "\n---\n3. "), ("\n3. ", "\nGate codes:\n3. "),
+        ("Richey Training Center, 155 W Hedding St, San Jose, CA — D", "Richey Training Center,\n155 W Hedding St — D"),
+        ("1. Richey", "Richey"), ("---\nLPB Range Ring Analysis\n", "1. Subject Category: Hiker\n2. Koester: 1 mi\n"),
+    ])
+    @pytest.mark.parametrize("end", ["undo()", 'pick("site-S"); use()'])
+    def test_damage_to_the_list_never_costs_other_corrections(self, a, b, end):
+        r = _page(self.BLOCKED + f"""pick("site-R"); use(); await e("Agency: TEST", "Agency: FIXED PD");
+          await e({json.dumps(a)}, {json.dumps(b)}); {end}; return {{ s: state(), t: ta().value }};""")
+        text, rings = r["t"], "Koester: 1 mi" in b
+        assert "Agency: FIXED PD" in text and r["s"]["blocked"] is False
+        assert "Richey" not in text, text
+        want = "260 E Santa Clara St, San Jose" if end == "undo()" else "Sheriff's Office"
+        assert r["s"]["slack"].startswith(want)
+        nums = [int(n) for n in re.findall(r"^(\d+)\. ", text, re.M)]
+        n = 4 if end == "undo()" else 5
+        assert nums == list(range(1, n + 1)) + ([1, 2] if rings else []), text
+        assert "---\n---" not in text, text
+
+    def test_a_retyped_first_line_and_a_deleted_heading_together(self):
+        r = _page(self.BLOCKED + """pick("site-R"); use(); await e("1. Richey", "1. THE Richey");
+          await e("Staging Area Recommendations:\\n", ""); undo(); return { s: state(), t: ta().value };""")
+        assert r["s"]["slack"] == "260 E Santa Clara St, San Jose" and "Richey" not in r["t"], r["t"]
+
+    def test_undo_puts_a_deleted_staging_line_back(self):
+        r = _page(self.BLOCKED + """pick("site-R"); use(); await e(/^Staging Area for Resources:.*\\n/m, ""); undo();
+          return [ta().value.match(/^Staging Area for Resources:.*$/gm), state().blocked];""")
+        assert r == [["Staging Area for Resources: 260 E Santa Clara St, San Jose — Sandwich Shop"], False]
+
+    def test_the_old_panel_cannot_change_staging_after_the_lock(self):
+        r = _page(self.BLOCKED + """_smapFail(new Error("x")); const t = ta().value, d = JSON.stringify(_rawMapData.staging);
+          const place = { address: "1 A St, San Jose", lat: 37.33, lng: -121.88 };
+          _overrideSetLocked(true); _overrideRenderResults(place, [{ display: "2 B St", lat: 37.33, lng: -121.88 }], "address");
+          const off = document.getElementById("override-results").children.map((c) => c.children[1].disabled);
+          _overrideCommit(place, null, "address");
+          return [off, ta().value === t, JSON.stringify(_rawMapData.staging) === d];""")
+        assert r == [[True, True], True, True]
+
+    def test_the_old_panel_does_not_offer_a_retyped_place_at_the_old_coordinates(self):
+        r = _page(self.BLOCKED + """const n = () => _overrideParseRankedRecs().map((x) => x.n); const a = n();
+          await e("55 N 7th St", "1 Other Rd"); _smapFail(new Error("x")); return [a, n()];""")
+        assert r == [[1, 2, 3, 4], [1, 3, 4]]
+
+    def test_undo_empties_caltopo_when_the_form_gave_no_map_data(self):
+        r = _page("""await open({ data: {} }); pick("site-R"); use(); document.getElementById("smap-undo").click();
+          return _rawMapData.staging;""")
+        assert r == []
+
+    def test_a_recommendation_with_trailing_spaces_is_not_listed_twice(self):
+        r = _page("""await open({ text: TEXT.replace("restrooms likely.\\n3.", "restrooms likely.  \\n3.") });
+          pick("rec-2"); use(); return ta().value;""")
+        assert re.findall(r"^(\d+)\. ", r, re.M) == ["1", "2", "3", "4"], r
+
+    def test_the_message_stops_claiming_a_place_that_was_typed_over(self):
+        r = _page(self.BLOCKED + """pick("site-R"); use(); const a = said(); await e("1. Richey", "1. Other");
+          const card = document.getElementById("smap-card").textContent; return [a, said(), card];""")
+        assert "Staging is now" in r[0] and "Staging is now" not in r[1] and "use this place" not in r[2]
+
+    def test_a_new_form_does_not_inherit_the_slack_warning(self):
+        r = _page(self.BLOCKED + """await e("Agency:", "1. Call RP\\nAgency:"); pick("site-R"); use(); const a = _smap.clash;
+          await _smapShow(); return [a, _smap.clash];""")
+        assert r == [True, False]
+
+    def test_no_map_means_no_tap_the_map(self):
+        r = _page("""await open({ map: false }); await sleep(5); _smapSay(""); const a = said();
+          return [a, _smapTap("yes", "no")];""")
+        assert "tap" not in r[0] and r[1] == "no"
+
+    def test_undo_on_a_form_with_no_staging_says_so(self):
+        r = _page("const SEP = '', RINGS = '';" + self.NO_LIST + """ta().value = ta().value.replace(/^Staging Area for Resources:.*$/m, "Staging Area for Resources: ");
+          _stagingSnapshotRecord(); pick("site-R"); use(); document.getElementById("smap-undo").click(); return said();""")
+        assert "there is no staging yet" in r
+
+    def test_choosing_writes_a_deleted_staging_line_again(self):
+        r = _page(self.BLOCKED + """await e(/^Staging Area for Resources:.*\\n/m, ""); const t = ta().value;
+          pick("site-R"); use(); const s = state(); undo(); const exact = ta().value === t;
+          pick("site-R"); use(); await e("Agency: TEST", "Agency: FIXED PD"); undo();
+          return [s.line, s.blocked, exact, ta().value === t.replace("Agency: TEST", "Agency: FIXED PD")];""")
+        assert r[0].startswith("Richey Training Center") and r[1:] == [False, True, True]
+
+    @pytest.mark.parametrize("end", ["undo()", 'pick("site-S"); use()'])
+    def test_says_when_a_retyped_recommendation_is_rebuilt(self, end):
+        r = _page(self.BLOCKED + f"""pick("site-R"); use(); await e("55 N 7th St", "LOCKED 55 N 7th St"); {end}; return said();""")
+        assert "changes typed in it are gone" in r
+
+    def test_a_dollar_sign_in_a_name_is_just_a_dollar_sign(self):
+        r = _page(self.BLOCKED.replace("await open()", """const T = TEXT.replace("55 N 7th St, San Jose — Example Elementary School.", () => "55 N 7th St $&$1 — Garage, $10 per car.");
+          const d = DATA(); d.staging[1].label = "2. 55 N 7th St $&$1 — Garage, $10 per car."; await open({ text: T, data: d })""") + """
+          pick("rec-2"); use(); return { t: ta().value, s: state(), n: T.split("\\n").length };""")
+        assert r["t"].count("Request received by dispatcher") == 1 and len(r["t"].split("\n")) == r["n"] + 1
+        assert r["s"]["slack"] == "55 N 7th St $&$1" and r["s"]["line"].startswith("55 N 7th St $&$1")
+
     NO_LIST = """const T = TEXT.replace(/---\\nStaging Area Recommendations:[\\s\\S]*?---\\nLPB Range/, "---\\nLPB Range")
         .replace(SEP + "LPB Range Ring Analysis\\n", RINGS); const d = DATA(); d.lkp = null; d.staging = [];
       const btn = document.getElementById("incident-map-btn"); btn.style.display = "none"; await open({ text: T, data: d });"""
@@ -423,8 +548,8 @@ class TestStagingMapCommit:
     def test_undo_still_works_when_the_list_was_deleted_by_hand(self):
         r = _page("""await open(); pick("rec-2"); use();
           ta().value = ta().value.replace(/^Staging Area Recommendations:$/m, ""); document.getElementById("smap-undo").click();
-          return [ta().value === TEXT, said()];""")
-        assert r[0] is True and "are gone" in r[1]
+          return [ta().value.replace(/\\n---\\n---\\n/g, "\\n---\\n") === TEXT, state().slack, said(), ta().value];""")
+        assert r[1] == "260 E Santa Clara St, San Jose" and "are gone" in r[2], r[3]
 
     def test_dispatch_lock_stops_every_way_to_change_staging(self):
         r = _page("""await open(); pick("rec-2"); use(); pick("rec-3"); const was = ta().value;
