@@ -3853,8 +3853,9 @@
   // "Use this staging" goes through _overrideCommit, so the summary, the Slack
   // link and the CalTopo data still change together or not at all (ops#873).
   //
-  // Three layers can fail on their own:
+  // Four layers can fail on their own:
   //   street tiles  -> the USGS street map takes over
+  //   county photo  -> the USGS photo under it shows through
   //   map library   -> the list, the search and the links still work
   //   this code     -> _smapFail() brings back the text controls
   // ---------------------------------------------------------------------------
@@ -3865,6 +3866,14 @@
   // USGS publishes real imagery to zoom 16 here; past that Leaflet enlarges it.
   const _SMAP_AERIAL_URL =
     "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}";
+  // Santa Clara County's own photo, 3-6 inches a pixel (flown Nov 2023 - Jan
+  // 2024), over the USGS one. Its tiles count from their own corner, not the web
+  // standard, so a plain {z}/{y}/{x} layer gets 404s: see _smapCountyTiles.
+  const _SMAP_COUNTY_URL =
+    "https://tiles.arcgis.com/tiles/NkcnS0qk4w2wasOJ/arcgis/rest/services/OrthoImagery2024/MapServer/tile/";
+  const _SMAP_COUNTY_ORIGIN = { x: -115860600, y: 151575000 };   // tileInfo.origin, in metres
+  const _SMAP_COUNTY_BOUNDS = [[36.861, -122.240], [37.518, -121.165]];   // its fullExtent
+  const _SMAP_COUNTY_CREDIT = "Photo: County of Santa Clara / Sanborn, 2024";
   // The street map when no Geoapify tiles key is set, or when Geoapify is down.
   const _SMAP_USGS_STREETS_URL =
     "https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}";
@@ -4694,6 +4703,56 @@
     _smapEl("smap-area").hidden = true;
   }
 
+  // The county tiles that lie under one standard map square, and where each goes
+  // in it. `dense` asks for one level finer, for screens with double the pixels.
+  function _smapCountyTiles(c, dense) {
+    const z = Math.min(20, c.z + (dense ? 1 : 0));
+    const k = 2 ** (z - c.z), half = Math.PI * 6378137, px = 2 * half / 256 / 2 ** z;
+    // Rounded once for the whole level, so neighbouring pieces meet with no gap.
+    const left = c.x * 256 * k + Math.round((-half - _SMAP_COUNTY_ORIGIN.x) / px);
+    const top = c.y * 256 * k + Math.round((_SMAP_COUNTY_ORIGIN.y - half) / px);
+    const out = [];
+    for (let row = Math.floor(top / 256); row * 256 < top + 256 * k; row += 1) {
+      for (let col = Math.floor(left / 256); col * 256 < left + 256 * k; col += 1) {
+        out.push({ url: `${_SMAP_COUNTY_URL}${z}/${row}/${col}`,
+                   x: (col * 256 - left) / k, y: (row * 256 - top) / k, size: 256 / k });
+      }
+    }
+    return out;
+  }
+
+  function _smapCountyLayer() {
+    const Layer = L.GridLayer.extend({
+      createTile(c, done) {
+        const square = document.createElement("div");
+        square.style.overflow = "hidden";
+        const parts = _smapCountyTiles(c, L.Browser.retina);
+        let left = parts.length;
+        const settle = () => { left -= 1; if (!left) done(null, square); };
+        parts.forEach((t) => {
+          const img = document.createElement("img");
+          img.alt = "";
+          img.style.cssText = `position:absolute;left:${t.x}px;top:${t.y}px;width:${t.size}px;height:${t.size}px`;
+          img.onload = settle;
+          img.onerror = () => { img.remove(); settle(); };   // USGS shows through
+          img.src = t.url;
+          square.append(img);
+        });
+        return square;
+      },
+    });
+    const layer = new Layer({ bounds: _SMAP_COUNTY_BOUNDS, maxZoom: 20, zIndex: 2, attribution: _SMAP_COUNTY_CREDIT });
+    layer.on("tileunload", (e) => [...e.tile.children].forEach((img) => {
+      if (!img.complete) img.src = L.Util.emptyImageUrl;   // stop a download nobody will see
+    }));
+    return layer;
+  }
+
+  function _smapInCounty(p) {
+    const [[s, w], [n, e]] = _SMAP_COUNTY_BOUNDS;
+    return p.lat > s && p.lat < n && p.lng > w && p.lng < e;
+  }
+
   function _smapSetLayer(name) {
     const m = _smap.map;
     if (!m) return;
@@ -4707,9 +4766,9 @@
   function _smapCloseUp(p) {
     _smapSetLayer("aerial");
     _smap.moving = true;
-    // Zoom 17 is as close as this photo is worth: its detail stops at 16, and
-    // the service's /export of a closer view only enlarges the same pixels.
-    _smap.map.setView([p.lat, p.lng], 17, { animate: false });
+    // Close enough to see cars and driveways in the county photo. The USGS one
+    // has no detail past 16, so closer than 17 only enlarges the blur.
+    _smap.map.setView([p.lat, p.lng], _smapInCounty(p) ? 18 : 17, { animate: false });
     _smap.moving = false;
     _smap.lastArea = _smap.map.getCenter();
     _smapEl("smap-area").hidden = true;
@@ -4775,16 +4834,19 @@
     const wrap = _smapEl("smap-mapwrap");
     _smap.touch = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
     const m = L.map("smap-map", {
-      scrollWheelZoom: false, dragging: !_smap.touch, maxZoom: 19, minZoom: 5,
+      scrollWheelZoom: false, dragging: !_smap.touch, maxZoom: 20, minZoom: 5,
       // Pinch does this on a touch screen, and the buttons there cover the map.
       zoomControl: !_smap.touch,
       worldCopyJump: true,
     });
     m.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
-    const aerial = L.tileLayer(_SMAP_AERIAL_URL, { maxNativeZoom: 16, maxZoom: 19, attribution: _SMAP_USGS_CREDIT });
-    const usgs = L.tileLayer(_SMAP_USGS_STREETS_URL, { maxNativeZoom: 16, maxZoom: 19, attribution: _SMAP_USGS_CREDIT });
+    const aerial = L.layerGroup([
+      L.tileLayer(_SMAP_AERIAL_URL, { maxNativeZoom: 16, maxZoom: 20, attribution: _SMAP_USGS_CREDIT }),
+      _smapCountyLayer(),
+    ]);
+    const usgs = L.tileLayer(_SMAP_USGS_STREETS_URL, { maxNativeZoom: 16, maxZoom: 20, attribution: _SMAP_USGS_CREDIT });
     const streets = streetsUrl
-      ? L.tileLayer(streetsUrl.replace("{r}", L.Browser.retina ? "@2x" : ""), { maxZoom: 19, attribution: _SMAP_STREETS_CREDIT })
+      ? L.tileLayer(streetsUrl.replace("{r}", L.Browser.retina ? "@2x" : ""), { maxZoom: 20, attribution: _SMAP_STREETS_CREDIT })
       : usgs;
     _smap.layers = { streets, aerial };
     if (streets !== usgs) {

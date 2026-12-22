@@ -87,6 +87,8 @@ Everything below is live and in use on the team environment.
   team's regular sites as pins, with an aerial view and Google Maps links. Search by
   address, lat/lng or UTM, tap a spot, or search the area on screen. The map needs no paid
   service: it runs on USGS maps, or on Geoapify street tiles if you add a key for them.
+  The sharp aerial photo covers Santa Clara County only; elsewhere it is USGS, which is
+  softer.
 - Koester LPB range-ring analysis, rendered as text, miles first.
 
 **Dispatch**

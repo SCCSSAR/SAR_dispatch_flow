@@ -16,6 +16,7 @@ import ast
 import asyncio
 import hashlib
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -50,7 +51,8 @@ class El {
   get textContent() { return this._text + this.children.map((k) => typeof k === "string" ? k : k.textContent).join(""); }
   set textContent(v) { this._text = String(v); this.children = []; }
   get firstChild() { return this.children[0]; }
-  append(...k) { this.children.push(...k); }
+  append(...k) { this.children.push(...k); k.forEach((x) => { if (x instanceof El) x.parent = this; }); }
+  remove() { const p = this.parent; if (p) p.children = p.children.filter((x) => x !== this); }
   appendChild(k) { this.children.push(k); return k; }
   replaceChildren(...k) { this._text = ""; this.children = k; }
   setAttribute(k, v) { this.attrs[k] = v; }
@@ -100,7 +102,7 @@ function fakeLeaflet() {
   const bounds = { contains: ([a, b]) => a > view.s && a < view.n && b > view.w && b < view.e,
     pad: () => bounds, getNorth: () => view.n, getSouth: () => view.s, getEast: () => view.e, getWest: () => view.w };
   const m = { handlers: {}, attributionControl: { setPrefix() {} }, dragging: { enable() {}, disable() {}, enabled: () => true },
-    scrollWheelZoom: { enable() {}, disable() {} }, setView() { return m; }, invalidateSize() {},
+    scrollWheelZoom: { enable() {}, disable() {} }, setView(at, z) { mapLog.at = [at, z]; return m; }, invalidateSize() {},
     fitBounds(pts) { mapLog.frames += 1; mapLog.fit = pts; }, getBounds: () => bounds, getZoom: () => zoom,
     getBoundsZoom: () => 16, mouseEventToLayerPoint: (e) => ({ x: e.x, y: e.y }),
     getCenter: () => ({ lat: (view.n + view.s) / 2, lng: (view.e + view.w) / 2 }),
@@ -108,7 +110,12 @@ function fakeLeaflet() {
     on(t, f) { m.handlers[t] = f; } };
   mapLog.map = m;
   return { map: () => m, Browser: { retina: false }, divIcon: (o) => o,
-    layerGroup: () => { const g = { pins: [], addTo: () => g, clearLayers() { g.pins = []; } }; mapLog.group = g; return g; },
+    layerGroup: (kids = []) => { const g = { pins: [], clearLayers() { g.pins = []; },
+      addTo(m) { kids.forEach((k) => k.addTo(m)); return g; }, remove() { kids.forEach((k) => k.remove()); } }; mapLog.group = g; return g; },
+    GridLayer: { extend: (methods) => function Layer(options) {
+      Object.assign(this, methods, { options, h: {}, shown: false, on(t, f) { this.h[t] = f; },
+        addTo() { this.shown = true; }, remove() { this.shown = false; } }); mapLog.county = this; } },
+    Util: { emptyImageUrl: "data:empty" },
     marker: (at, o) => ({ at, o, h: {}, on(t, f) { this.h[t] = f; }, getElement: () => null, addTo(g) { g.pins.push(this); return this; } }),
     tileLayer: (url) => { const l = { url, h: {}, on(t, f) { l.h[t] = f; }, shown: false,
       addTo() { l.shown = true; }, remove() { l.shown = false; } }; mapLog.layers.push(l); return l; } };
@@ -808,6 +815,64 @@ class TestStagingMapFailsSoft:
           return [first, g.shown, mapLog.layers.filter((l) => l.shown).map((l) => l.url)];""")
         assert r[0] is True and r[1] is False
         assert len(r[2]) == 1 and "USGSTopo" in r[2][0]
+
+    @pytest.mark.parametrize("dense", [False, True])
+    @pytest.mark.parametrize("z", [11, 16, 18, 19, 20])
+    @pytest.mark.parametrize("lat,lng", [(37.4152, -121.8985), (37.0845, -121.7930), (37.3424, -121.7155)])
+    def test_the_county_photo_lands_on_the_right_ground(self, lat, lng, z, dense):
+        """The county numbers its tiles from its own corner. Worked out here from
+        the county's published origin, not from the page's arithmetic."""
+        radius, world = 6378137, 2 * math.pi * 6378137
+        east, north = math.radians(lng) * radius, math.asinh(math.tan(math.radians(lat))) * radius
+        px = world / 256 / 2 ** z
+        gx, gy = (east + world / 2) / px, (world / 2 - north) / px
+        got = _page(f"return _smapCountyTiles({{ x: {int(gx // 256)}, y: {int(gy // 256)}, z: {z} }}, {json.dumps(dense)});")
+        x, y = gx % 256, gy % 256
+        under = [t for t in got if t["x"] <= x < t["x"] + t["size"] and t["y"] <= y < t["y"] + t["size"]]
+        assert len(under) == 1, "exactly one piece must cover any point"
+        cz, row, col = map(int, under[0]["url"].split("/tile/")[1].split("/"))
+        assert cz == min(20, z + dense)
+        cpx = world / 256 / 2 ** cz
+        cx, cy = (east + 115860600) / cpx, (151575000 - north) / cpx
+        assert (col, row) == (int(cx // 256), int(cy // 256))
+        scale = 256 / under[0]["size"]
+        assert abs((x - under[0]["x"]) * scale - cx % 256) <= scale and abs((y - under[0]["y"]) * scale - cy % 256) <= scale
+        for a in (0, 255.9):
+            for b in (0, 255.9):
+                assert any(t["x"] <= a < t["x"] + t["size"] and t["y"] <= b < t["y"] + t["size"] for t in got), "hole in the square"
+        assert all(-t["size"] < t["x"] < 256 and -t["size"] < t["y"] < 256 for t in got), "a piece that cannot be seen"
+
+    def test_aerial_shows_the_county_photo_over_usgs(self):
+        r = _page("""reply = () => ({ body: { streets_url: null } }); await open(); const c = mapLog.county, before = c.shown;
+          document.getElementById("smap-layer").click();
+          const u = mapLog.layers.find((l) => l.url.includes("USGSImageryOnly")), on = [c.shown, u.shown];
+          document.getElementById("smap-layer").click();
+          return { before, on, off: [c.shown, u.shown], o: c.options };""")
+        assert r["before"] is False and r["on"] == [True, True] and r["off"] == [False, False]
+        assert r["o"]["zIndex"] > 1, "Leaflet draws grid layers at 1 unless told otherwise"
+        (s, w), (n, e) = r["o"]["bounds"]
+        assert s < 36.9 and n > 37.48 and w < -122.2 and e > -121.21, "the county must be inside"
+        assert not (s < 36.80 < n), "the county server must not be asked about Hollister or Fresno"
+        assert "Santa Clara" in r["o"]["attribution"] and "Sanborn" in r["o"]["attribution"]
+
+    def test_a_missing_county_tile_leaves_usgs_showing(self):
+        r = _page("""await open(); let ready = 0;
+          const t = mapLog.county.createTile({ x: 84616, y: 50827, z: 18 }, () => { ready += 1; });
+          const n = t.children.length, imgs = [...t.children], early = ready;
+          imgs[0].onerror(); imgs.slice(1).forEach((i) => i.onload());
+          return [n, early, t.children.length, ready, imgs.every((i) => i.alt === "")];""")
+        assert r[0] >= 4 and r[1] == 0 and r[2] == r[0] - 1 and r[3] == 1 and r[4] is True
+
+    def test_leaving_a_spot_stops_its_downloads(self):
+        r = _page("""await open(); const t = mapLog.county.createTile({ x: 84616, y: 50827, z: 18 }, () => {});
+          t.children[0].complete = true; const was = t.children[0].src; mapLog.county.h.tileunload({ tile: t });
+          return [t.children[0].src === was, [...t.children].slice(1).every((i) => i.src === "data:empty")];""")
+        assert r == [True, True]
+
+    def test_the_close_up_goes_nearer_where_the_photo_is_sharp(self):
+        r = _page("""await open(); _smapCloseUp({ lat: 37.3424, lng: -121.7155 }); const a = mapLog.at[1];
+          _smapCloseUp({ lat: 36.8, lng: -118.9 }); return [a, mapLog.at[1]];""")
+        assert r == [18, 17]
 
     def test_without_a_tiles_key_the_street_map_is_usgs(self):
         r = _page("""reply = () => ({ body: { streets_url: null } }); await open();
