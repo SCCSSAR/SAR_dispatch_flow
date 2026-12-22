@@ -76,7 +76,7 @@ from incidents import followup_tombstone_is_dead
 from incidents import stop_original_page
 from incidents import followup_resend_is_stop_only
 from image_validation import validate_jpeg_bytes, validate_jpeg_upload
-from rate_limit import check_rate_limits
+from rate_limit import check_lookup_limits, check_rate_limits
 from secret_health import get_all_token_health
 from egress_ip import EgressGate, log_egress_ip_when_ready
 from gemini import extract_incident_summary, extract_staging_and_koester
@@ -4304,6 +4304,15 @@ async def add_security_headers(request, call_next):
 _frontend_dir = os.path.join(os.path.dirname(__file__), "frontend")
 _index_html = os.path.join(_frontend_dir, "index.html")
 
+# Self-hosted map library for the staging map. The version is in the path, so a
+# browser never mixes an old library with a new page. check_dir=False because
+# backend/frontend/ exists only inside the image.
+app.mount(
+    "/vendor",
+    StaticFiles(directory=os.path.join(_frontend_dir, "vendor"), check_dir=False),
+    name="vendor",
+)
+
 
 # ---------------------------------------------------------------------------
 # Routes
@@ -6968,6 +6977,43 @@ _OVERRIDE_ADDRESS_MAX_LEN = 200
 _OVERRIDE_UTM_MAX_LEN     = 64
 
 
+# "Search this area" on the staging map asks for a wider circle than a typed
+# address does, because the dispatcher is looking for options and not checking
+# one. The upper bound is the 1200 m the OCR-time search uses.
+_OVERRIDE_AREA_RADIUS_MAX_M = 1200
+_OVERRIDE_AREA_NEARBY_CAP   = 8
+
+# Street map style for the staging map. osm-bright labels streets, schools and
+# parks, which is what a dispatcher reads the map for.
+_MAP_STREET_STYLE = "osm-bright"
+
+
+@app.get("/map-config")
+async def map_config(
+    dispatcher: dict = Depends(require_authorized_dispatcher),
+):
+    """Street-tile address for the staging map, for signed-in dispatchers only.
+
+    The browser loads tiles straight from Geoapify, so this hands it a key.
+    Proxying tiles through this service was rejected: an instance takes 5
+    requests at a time and one map view is 15 to 30 tiles, so looking at the map
+    could hold up a dispatch.
+
+    GEOAPIFY_TILES_API_KEY, when set, is a separate key that can be limited to
+    this site's address in the Geoapify console. Without it the browser gets
+    the Places key; that key can spend free-tier credits and nothing else.
+
+    `streets_url` is null when no key is configured. The map then shows the
+    aerial photo, which needs none.
+    """
+    key = os.environ.get("GEOAPIFY_TILES_API_KEY", "").strip() or _GEOAPIFY_API_KEY
+    url = (
+        f"https://maps.geoapify.com/v1/tile/{_MAP_STREET_STYLE}"
+        f"/{{z}}/{{x}}/{{y}}{{r}}.png?apiKey={key}"
+    ) if key else None
+    return JSONResponse({"streets_url": url}, headers={"Cache-Control": "no-store"})
+
+
 @app.post("/apply-staging-override")
 async def apply_staging_override(
     request: Request,
@@ -7002,6 +7048,9 @@ async def apply_staging_override(
     input. It is context for the #606 divergence check, not a fourth input
     mode, and is exempt from the "exactly one of" rule.
 
+    Accepts an OPTIONAL {"radius_m": <int>} from "Search this area" on the
+    staging map: 300 to 1200, and up to 8 alternatives instead of 5.
+
     `outcome` distinguishes "found alternatives" from "anchor resolved but
     nothing within the radius" (issue #607) — the second is not a success and
     must not be reported as one. `resolved_locality` is empty for lat_lng and
@@ -7010,7 +7059,7 @@ async def apply_staging_override(
     Returns 400 on input validation failure (no PII echoed).
     Returns 422 on geocoding failure (address could not be resolved).
     Returns 401/403 on auth failure (require_authorized_dispatcher).
-    Returns 429 on rate-limit (check_rate_limits).
+    Returns 429 on rate-limit (check_lookup_limits).
 
     PII logging: latency_ms, outcome, nearby_count only. Never the address,
     coords, UTM string, or any geocoded display string.
@@ -7061,6 +7110,16 @@ async def apply_staging_override(
 
     # Per-input validation — applied BEFORE rate limiting so that obviously-bad
     # requests don't burn a rate-limit slot.
+    search_radius_m = _OVERRIDE_OVERPASS_RADIUS_M
+    nearby_cap = _OVERRIDE_NEARBY_CAP
+    radius_in = body.get("radius_m")
+    if radius_in is not None:
+        if isinstance(radius_in, bool) or not isinstance(radius_in, int) or not (
+            _OVERRIDE_OVERPASS_RADIUS_M <= radius_in <= _OVERRIDE_AREA_RADIUS_MAX_M
+        ):
+            raise HTTPException(status_code=400, detail="radius_m out of range")
+        search_radius_m = radius_in
+        nearby_cap = _OVERRIDE_AREA_NEARBY_CAP
     if address is not None:
         if not isinstance(address, str):
             raise HTTPException(status_code=400, detail="address must be a string")
@@ -7084,8 +7143,10 @@ async def apply_staging_override(
         if not (-180.0 <= lng_v <= 180.0):
             raise HTTPException(status_code=400, detail="lng out of range")
 
-    # Rate limit (per-email, async). Same pattern as /send-notification.
-    await check_rate_limits(email)
+    # Counted apart from check_rate_limits(): that limit (5/min) is shared with
+    # /create-map and /send-notification, so looking around the staging map
+    # could otherwise lock the dispatcher out of the dispatch itself.
+    await check_lookup_limits(email)
 
     # Resolve anchor coordinates from the active input mode.
     anchor_lat: float | None = None
@@ -7184,11 +7245,11 @@ async def apply_staging_override(
     nearby: list[dict] = []
     try:
         candidates, _sc, _cc, mirrors_ok = await _query_staging_pois(
-            anchor_lat, anchor_lng, radius_m=_OVERRIDE_OVERPASS_RADIUS_M, log_compare=False
+            anchor_lat, anchor_lng, radius_m=search_radius_m, log_compare=False
         )
         if mirrors_ok:
-            for c in candidates[:_OVERRIDE_NEARBY_CAP * 2]:  # over-fetch; some get filtered
-                if len(nearby) >= _OVERRIDE_NEARBY_CAP:
+            for c in candidates[:nearby_cap * 2]:  # over-fetch; some get filtered
+                if len(nearby) >= nearby_cap:
                     break
                 # Overpass-returned `addr` shapes (from main.py:_query_overpass_staging):
                 #   "1234 Main St, San Jose"            — full street + city
@@ -7314,7 +7375,7 @@ async def apply_staging_override(
         # the failure mode this area keeps producing. Empty for the
         # coordinate modes, which never geocode.
         "city_correction_note": _ov_city_note or "",
-        "search_radius_m": _OVERRIDE_OVERPASS_RADIUS_M,
+        "search_radius_m": search_radius_m,
         # null when within range, when no LKP was supplied, or when LKP
         # geocoding failed — the dispatcher sees a warning only when there is
         # something real to warn about.
