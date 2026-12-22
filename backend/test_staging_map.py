@@ -94,20 +94,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Leaflet stand-in: records pins, layers and handlers; the view is a fixed box.
 const mapLog = { layers: [], frames: 0 };
+let zoom = 15;
 let view = { s: 37.30, n: 37.40, w: -121.95, e: -121.85 };
 function fakeLeaflet() {
   const bounds = { contains: ([a, b]) => a > view.s && a < view.n && b > view.w && b < view.e,
     pad: () => bounds, getNorth: () => view.n, getSouth: () => view.s, getEast: () => view.e, getWest: () => view.w };
   const m = { handlers: {}, attributionControl: { setPrefix() {} }, dragging: { enable() {}, disable() {}, enabled: () => true },
     scrollWheelZoom: { enable() {}, disable() {} }, setView() { return m; }, invalidateSize() {},
-    fitBounds() { mapLog.frames += 1; }, getBounds: () => bounds, getZoom: () => 15,
+    fitBounds(pts) { mapLog.frames += 1; mapLog.fit = pts; }, getBounds: () => bounds, getZoom: () => zoom,
+    getBoundsZoom: () => 16, mouseEventToLayerPoint: (e) => ({ x: e.x, y: e.y }),
     getCenter: () => ({ lat: (view.n + view.s) / 2, lng: (view.e + view.w) / 2 }),
     latLngToLayerPoint: ([a, b]) => ({ x: b * 1e5, y: -a * 1e5 }),
     on(t, f) { m.handlers[t] = f; } };
   mapLog.map = m;
   return { map: () => m, Browser: { retina: false }, divIcon: (o) => o,
     layerGroup: () => { const g = { pins: [], addTo: () => g, clearLayers() { g.pins = []; } }; mapLog.group = g; return g; },
-    marker: (at, o) => ({ at, o, on() {}, getElement: () => null, addTo(g) { g.pins.push(this); return this; } }),
+    marker: (at, o) => ({ at, o, h: {}, on(t, f) { this.h[t] = f; }, getElement: () => null, addTo(g) { g.pins.push(this); return this; } }),
     tileLayer: (url) => { const l = { url, h: {}, on(t, f) { l.h[t] = f; }, shown: false,
       addTo() { l.shown = true; }, remove() { l.shown = false; } }; mapLog.layers.push(l); return l; } };
 }
@@ -299,6 +301,7 @@ class TestStagingMapCommit:
 
     def test_the_google_link_is_the_link_slack_posts(self):
         r = _page("""await open(); const out = [];
+          for (const id of ["rec-1"]) { pick(id); out.push([links()["Google Maps"], `https://www.google.com/maps/search/${encodeURIComponent(state().slack)}`]); }
           for (const id of ["rec-2", "rec-3", "rec-4", "site-R"]) { pick(id); const l = links(); use();
             out.push([l["Google Maps"], `https://www.google.com/maps/search/${encodeURIComponent(state().slack)}`]); }
           return out;""")
@@ -319,6 +322,66 @@ class TestStagingMapCommit:
         assert r["l"].endswith("200%20E%20Santa%20Clara%20St%2C%20San%20Jose%2C%20CA")
         assert "OUTSIDE OF HOME" not in r["said"]
 
+    # The sole-officer case: nothing was ranked, and the officer wrote words.
+    SOLE = """const T = TEXT.replace(/1\\. 260[^\\n]*\\n2\\.[^\\n]*\\n3\\.[^\\n]*\\n4\\. 901 E Santa Clara St, San Jose/, "1. OUTSIDE OF HOME ADDRESS")
+        .replace(/^Staging Area for Resources:.*$/m, "Staging Area for Resources: OUTSIDE OF HOME ADDRESS");
+      const d = DATA(); d.staging = [Object.assign({}, d.staging[3], { lat: d.lkp.lat, lng: d.lkp.lng, label: "1. OUTSIDE OF HOME ADDRESS" })];
+      await open({ text: T, data: d });"""
+
+    def test_officer_words_in_force_are_shown_as_what_slack_will_send(self):
+        r = _page(self.SOLE + """return { slack: state().slack, link: links()["Google Maps"], card: card(),
+          now: document.getElementById("smap-now").textContent, use: document.getElementById("smap-use").textContent };""")
+        assert r["slack"] == "OUTSIDE OF HOME ADDRESS"
+        assert r["link"].endswith("OUTSIDE%20OF%20HOME%20ADDRESS")
+        assert "Staging: OUTSIDE OF HOME ADDRESS" in r["now"] and "not an address" in r["now"]
+        assert "as written" in r["card"] and r["use"] == "Use the LKP address"
+
+    def test_one_click_replaces_them_with_the_lkp_address(self):
+        r = _page(self.SOLE + """use(); return { s: state(), link: links()["Google Maps"], said: said(),
+          again: document.getElementById("smap-use"), now: document.getElementById("smap-now").textContent };""")
+        assert r["s"]["slack"] == "200 E Santa Clara St, San Jose, CA"
+        assert "Staging is now 200 E Santa Clara St" in r["said"]
+        assert r["s"]["line"].startswith("200 E Santa Clara St")
+        assert r["link"].endswith("200%20E%20Santa%20Clara%20St%2C%20San%20Jose%2C%20CA")
+        assert "Staging: 200 E Santa Clara St" in r["now"] and r["again"] is None
+
+    def test_an_unlocated_first_recommendation_can_be_found(self):
+        r = _page("""const d = DATA(); d.staging.splice(0, 1); await open({ data: d });
+          reply = answer({ address: "260 E Santa Clara St, San Jose", lat: 37.33842, lng: -121.88481 });
+          const now = document.getElementById("smap-now").textContent;
+          await document.getElementById("smap-card").querySelectorAll("button")[0].click(); await sleep(5);
+          return { now, sent: calls[0].body.address, found: _smap.found.length };""")
+        assert "CalTopo will mark a different one" in r["now"]
+        assert r["sent"] == "260 E Santa Clara St, San Jose" and r["found"] == 1
+
+    @pytest.mark.parametrize("a,b", [
+        ("1. 260 E Santa Clara St", "1. 999 Typed Rd"),
+        ("Staging Area for Resources: 260 E Santa Clara St", "Staging Area for Resources: 999 Typed Rd"),
+    ])
+    def test_staging_typed_over_by_hand_is_called_out(self, a, b):
+        r = _page(f"""await open(); ta().value = ta().value.replace({json.dumps(a)}, {json.dumps(b)});
+          await ta().fire("change"); const now = document.getElementById("smap-now").textContent;
+          pick("rec-2"); use(); return [now, state(), document.getElementById("smap-now").textContent];""")
+        assert "typed over in the summary" in r[0]
+        assert r[1]["blocked"] is False and r[1]["slack"] == "55 N 7th St, San Jose"
+        assert "typed over" not in r[2]
+
+    def test_undo_keeps_corrections_made_after_the_choice(self):
+        r = _page("""await open(); reply = answer({ address: "1 A St, San Jose", lat: 37.35, lng: -121.90 }, [],
+            { city_correction_note: "Staging override address re-geocoded: example" });
+          await search("1 A St, San Jose"); use();
+          ta().value = ta().value.replace("Agency: TEST", () => "Agency: FIXED $& PD"); await ta().fire("change");
+          document.getElementById("smap-undo").click();
+          return { ok: ta().value === TEXT.replace("Agency: TEST", () => "Agency: FIXED $& PD"), s: state(), raw: _rawOcrText === ta().value };""")
+        assert r["ok"] is True, "undo must put back staging and nothing else"
+        assert r["s"]["blocked"] is False and r["s"]["log"] == [] and r["raw"] is True
+
+    def test_undo_still_works_when_the_list_was_deleted_by_hand(self):
+        r = _page("""await open(); pick("rec-2"); use();
+          ta().value = ta().value.replace(/^Staging Area Recommendations:$/m, ""); document.getElementById("smap-undo").click();
+          return ta().value === TEXT;""")
+        assert r is True
+
     def test_dispatch_lock_stops_every_way_to_change_staging(self):
         r = _page("""await open(); pick("rec-2"); use(); pick("rec-3"); const was = ta().value;
           _overrideSetLocked(true);
@@ -337,7 +400,14 @@ class TestStagingMapSearch:
         ("(37.33520,-121.88110)", {"lat_lng": {"lat": 37.3352, "lng": -121.8811}}),
         ("37.33520 -121.88110", {"lat_lng": {"lat": 37.3352, "lng": -121.8811}}),
         ("10S 598000E 4132500N", {"utm": "10S 598000E 4132500N"}),
-        ("10s 598000 4132500", {"utm": "10s 598000 4132500"}),
+        ("10s 598000 4132500", {"utm": "10S 598000E 4132500N"}),
+        ("10S 598000mE, 4132500mN", {"utm": "10S 598000E 4132500N"}),
+        ("37°20'10\"N 121°53'05\"W", {"lat_lng": {"lat": 37.336111, "lng": -121.884722}}),
+        ("37° 20.17' N, 121° 53.08' W", {"lat_lng": {"lat": 37.336167, "lng": -121.884667}}),
+        ("37.33 N 121.88 W", {"lat_lng": {"lat": 37.33, "lng": -121.88}}),
+        ("N37.33 W121.88", {"lat_lng": {"lat": 37.33, "lng": -121.88}}),
+        ("33.9 S 151.2 E", {"lat_lng": {"lat": -33.9, "lng": 151.2}}),
+        ("100 N 1st St", {"address": "100 N 1st St"}),
         ("12 N 4th St, San Jose", {"address": "12 N 4th St, San Jose"}),
         ("10.30 11.45", {"address": "10.30 11.45"}),
         ("1000 S 7th St", {"address": "1000 S 7th St"}),
@@ -345,7 +415,7 @@ class TestStagingMapSearch:
     def test_one_box_reads_all_three_forms(self, typed, payload):
         assert _page(f"return _smapParseQuery({json.dumps(typed)}).payload;") == payload
 
-    @pytest.mark.parametrize("typed", ["", "   ", "95.2, -121.9", "-121.88110, 37.33520"])
+    @pytest.mark.parametrize("typed", ["", "   ", "95.2, -121.9", "-121.88110, 37.33520", "10S 598000", "10S 598000E", "37 70 10 N 121 53 05 W", "95 N 121 W"])
     def test_input_that_cannot_be_right_costs_no_lookup(self, typed):
         r = _page(f"await open(); await search({json.dumps(typed)}); return [calls.length, said()];")
         assert r[0] == 0 and r[1]
@@ -430,6 +500,96 @@ class TestStagingMapSearch:
           await search("1 Main St"); return [said(), _smap.busy, rows().length, ta().value === TEXT];""")
         assert expect in r[0] and r[1:] == [False, 6, True]
 
+    def test_utm_the_page_sends_is_utm_the_server_reads(self):
+        """The server wants the E and N, and radio readouts leave them out."""
+        pattern = re.search(r'r"(\^\\s\*\(\\d\{1,2\}\)[^"]+)"', _MAIN).group(1)
+        for typed in ("10s 598000 4132500", "10S598000E 4132500N", "10 S 598000 4132500"):
+            sent = _page(f"return _smapParseQuery({json.dumps(typed)}).payload.utm;")
+            assert re.match(pattern, sent), sent
+
+    @pytest.mark.parametrize("do", ['pick("site-R")', 'pick("rec-2"); use()'])
+    def test_a_search_that_finishes_late_does_not_replace_what_was_picked(self, do):
+        r = _page("""await open(); reply = async () => { await sleep(40);
+            return answer({ address: "9 X St, Reno", lat: 39.5, lng: -119.8 })(); };
+          const p = search("9 X St, Reno"); await sleep(5); """ + do + """; const sel = _smap.selectedId, f = mapLog.frames;
+          await p; await sleep(60); return [_smap.selectedId === sel, mapLog.frames === f, _smap.found.length];""")
+        assert r == [True, True, 1]
+
+    def test_a_failed_search_does_not_leave_the_last_answer_one_click_from_use(self):
+        r = _page("""await open(); reply = answer({ address: "1 A St, San Jose", lat: 37.35, lng: -121.90 });
+          await search("1 A St"); const was = _smap.selectedId; reply = () => ({ status: 422, body: { detail: "Address could not be geocoded" } });
+          await search("nonsense"); return [was, _smap.selectedId, document.getElementById("smap-use"), _smap.found.length];""")
+        assert r[0].startswith("found-") and r[1] == "rec-1" and r[2] is None and r[3] == 1
+
+    def test_the_view_comes_back_after_a_far_search_but_stays_put_for_a_tap(self):
+        r = _page("""await open(); reply = answer({ address: "1 A St, San Jose", lat: 37.35, lng: -121.90 });
+          let f = mapLog.frames; await search("1 A St"); const near = mapLog.frames - f;
+          zoom = 6; f = mapLog.frames; await search("1 A St"); const wide = mapLog.frames - f;
+          f = mapLog.frames; mapLog.map.handlers.click({ latlng: { wrap: () => ({ lat: 37.33, lng: -121.88 }) } });
+          await sleep(350); return [near, wide, mapLog.frames - f];""")
+        assert r == [0, 1, 0]
+
+    def test_show_all_frames_every_nearby_place_and_not_a_distant_site(self):
+        r = _page("""await open(); reply = answer({ address: "1 A St, Los Gatos", lat: 37.22, lng: -121.98 });
+          await search("1 A St, Los Gatos"); document.getElementById("smap-fit").click(); const near = mapLog.fit.map(String);
+          _rawMapData.lkp = { lat: 36.79, lng: -118.91 }; document.getElementById("smap-fit").click();
+          return { near, far: mapLog.fit.map(String), site: String([_smapSites()[0].lat, _smapSites()[0].lng]) };""")
+        assert "37.22,-121.98" in r["near"] and r["site"] in r["near"] and len(r["near"]) == 8
+        assert r["site"] not in r["far"]
+
+    def test_nothing_here_is_not_said_when_the_lookup_failed(self):
+        r = _page("""await open(); const out = [], at = { address: "37.35, -121.9", lat: 37.35, lng: -121.90 };
+          reply = answer(at, [], { nearby_ok: false }); await search("1 A St"); out.push(said());
+          await document.getElementById("smap-area").click(); await sleep(5); out.push(said());
+          reply = answer(at, [], { nearby_ok: true, nearby_without_address: 2 });
+          await document.getElementById("smap-area").click(); await sleep(5); out.push(said()); return out;""")
+        for said in r[:2]:
+            assert "could not be looked up" in said and "no other" not in said and "No new" not in said
+        assert "2 more have no street address" in r[2]
+
+    def test_a_place_with_no_number_says_what_phones_will_search_for(self):
+        r = _page("""await open(); reply = answer({ address: "9 X St, San Jose", lat: 37.35, lng: -121.90 },
+            [{ display: "Example Cafe, North Example Avenue, Los Gatos", lat: 37.351, lng: -121.901 }]);
+          await search("9 X St"); const one = card(); pick(_smap.found[1].id); return [one, card()];""")
+        assert "No street number" not in r[0]
+        assert 'search for "Example Cafe, North Example Avenue, Los Gatos"' in r[1]
+
+    @pytest.mark.parametrize("text,exact", [
+        ("260 E Santa Clara St, San Jose", True), ("Example Hall, 7 A St, San Jose", True), ("12B Main St", True),
+        ("37.34260, -121.71650", True), ("5th Street Cafe, San Jose", False), ("Rose Garden, San Jose", False),
+        ("Hume", False), ("Example Cafe, North Example Avenue", False),
+    ])
+    def test_what_counts_as_an_exact_place(self, text, exact):
+        assert _page(f"return _smapIsExact({json.dumps(text)});") is exact
+
+    def test_the_locked_message_goes_when_the_lock_does(self):
+        r = _page("await open(); _overrideSetLocked(true); const a = said(); _overrideSetLocked(false); return [a, said()];")
+        assert "locked" in r[0] and "locked" not in r[1]
+
+    def test_a_slow_search_does_not_stop_a_choice_or_the_undo(self):
+        r = _page("""await open(); reply = async () => { await sleep(60);
+            return answer({ address: "9 X St, San Jose", lat: 37.35, lng: -121.88 })(); };
+          const p = search("9 X St, San Jose"); await sleep(5);
+          pick("site-R"); const free = !document.getElementById("smap-use").disabled; use();
+          const one = state().slack; document.getElementById("smap-undo").click(); const two = state().slack;
+          pick("rec-2"); use(); await p; await sleep(80);
+          return { free, one, two, end: state().slack, found: _smap.found.length };""")
+        assert r["free"] is True and r["one"].startswith("Richey Training Center, 155")
+        assert r["two"] == "260 E Santa Clara St, San Jose"
+        assert r["end"] == "55 N 7th St, San Jose" and r["found"] == 1
+
+    def test_a_search_with_no_answer_gives_up(self):
+        r = _page("""AbortSignal.timeout = (ms) => ({ ms }); let sig = null; const real = fetch;
+          await open(); reply = () => { const e = new Error("t"); e.name = "TimeoutError"; throw e; };
+          await search("9 X St"); return [_SMAP_LOOKUP_MS, said(), _smap.busy];""")
+        assert r[0] == 30000 and "no answer after 30 seconds" in r[1] and r[2] is False
+        assert "signal: AbortSignal.timeout ? AbortSignal.timeout(_SMAP_LOOKUP_MS)" in _HTML
+
+    def test_an_error_page_that_is_not_json_is_reported_as_an_app_problem(self):
+        r = _page("""await open(); const f = reply; reply = () => ({ status: 502, get body() { throw new Error("html"); } });
+          await search("9 X St"); return said();""")
+        assert "had a problem" in r
+
     def test_no_connection_is_not_a_dead_end(self):
         r = _page("""await open(); reply = () => { throw new Error("offline"); }; await search("1 Main St");
           pick("rec-2"); use(); return [said(), state().slack];""")
@@ -456,6 +616,19 @@ class TestStagingMapFailsSoft:
             document.getElementById("override-pick-list").children.length];""")
         assert r[:2] == [False, False] and r[2] > 2
 
+    def test_the_fallback_never_throws_into_the_dispatch_lock(self):
+        r = _page("""console.error = () => {}; await open(); _rawMapData.staging = null;
+          _overrideRenderPickList = () => { throw new Error("also broken"); };
+          Object.defineProperty(_rawMapData, "lkp", { get() { throw new Error("boom"); } });
+          let threw = false; try { _overrideSetLocked(true); } catch (e) { threw = true; }
+          return [threw, _smap.on, document.getElementById("staging-override-panel").classList.contains("smap-on")];""")
+        assert r == [False, False, False]
+
+    def test_starting_over_never_throws_on_a_broken_form(self):
+        r = _page("""await open(); Object.defineProperty(_rawMapData, "lkp", { get() { throw new Error("boom"); } });
+          _smapReset(); return _smap.on;""")
+        assert r is False
+
     def test_dead_street_tiles_swap_to_the_keyless_map(self):
         r = _page("""console.warn = () => {}; reply = (c) => c.url.endsWith("/map-config")
             ? { body: { streets_url: "https://maps.geoapify.com/x/{z}/{x}/{y}{r}.png?apiKey=k" } } : { body: {} };
@@ -476,6 +649,41 @@ class TestStagingMapFailsSoft:
           ta().value = TEXT; _rawOcrText = TEXT; _rawMapData = DATA(); _stagingSnapshotRecord(); await _smapShow();
           return [off, _smap.found.length, _smapPlaces().find((p) => p.inUse).id, document.getElementById("smap-query").value];""")
         assert r == [False, 0, "rec-1", ""]
+
+
+class TestPinTaps:
+    def test_a_tap_opens_the_pin_that_was_seen(self):
+        """Pins are drawn aside from each other, so the boxes that take the tap
+        overlap and the top one is often a neighbour."""
+        r = _page("""await open();   // zoomed out until the pins crowd and are drawn apart
+          mapLog.map.latLngToLayerPoint = ([a, b]) => ({ x: b * 100, y: -a * 100 }); _smapRefresh();
+          const pins = mapLog.group.pins.filter((p) => p.h.click);
+          const at = _smapPlaces().filter(_smapHasPos).map((p) => mapLog.map.latLngToLayerPoint([p.lat, p.lng]));
+          const off = _smapSpread(at, 27), out = [];
+          at.forEach((a, i) => {   // every pin's own marker is given a tap on pin i's middle
+            const seen = _smapPlaces().filter(_smapHasPos)[i].id;
+            for (let k = 0; k < pins.length; k += 1) {
+              mapLog.group.pins.filter((p) => p.h.click)[k].h.click({ originalEvent: { x: a.x + off[i].x, y: a.y + off[i].y - 23 } });
+              if (_smap.selectedId !== seen) out.push([seen, k, _smap.selectedId]);
+            }
+          });
+          return { wrong: out, pins: pins.length, moved: off.filter((o) => o.x || o.y).length };""")
+        assert r["pins"] >= 6 and r["moved"] >= 2 and r["wrong"] == []
+
+
+class TestExtractAgain:
+    def test_a_second_extraction_does_not_inherit_the_first_forms_override(self):
+        """Extract can be pressed again without Clear & Start Over."""
+        a = _HTML.index("      // /ocr now returns JSON:")
+        b = _HTML.index('      document.getElementById("results-card").style.display = "block";', a)
+        r = _page("""const _ebApplyOceanToSummary = (t) => t; await open(); pick("rec-2"); use();
+          const NEW = TEXT.replace("260 E Santa Clara St", "777 New Form St").replace("260 E Santa Clara St", "777 New Form St");
+          const resp = { json: async () => ({ text: NEW, map_data: DATA() }) };
+          await (async () => {""" + _HTML[a:b] + """})(); await _smapShow();
+          const p = _smapPlaces(); pick("rec-3"); use(); document.getElementById("smap-undo").click();
+          return { first: p[0].title + "|" + p[0].address, used: p[0].inUse, back: ta().value === NEW, blocked: _stagingGuardBlocks() };""")
+        assert "777 New Form St" in r["first"] and r["used"] is True
+        assert r["back"] is True and r["blocked"] is False
 
 
 class TestStagingMapPageWiring:
@@ -545,8 +753,9 @@ class _Log:
         return lambda msg, *a, **k: self.lines.append(msg % a if a else msg)
 
 
-def _lookup(body, candidates=()):
-    seen = {"limits": [], "poi": []}
+def _lookup(body, candidates=(), seen=None, ok=True):
+    seen = {} if seen is None else seen
+    seen.update(limits=[], poi=[])
     log = _Log()
 
     async def lookup_limits(email):
@@ -557,16 +766,24 @@ def _lookup(body, candidates=()):
 
     async def pois(lat, lng, radius_m=0, log_compare=True):
         seen["poi"].append(radius_m)
-        return list(candidates), 0, 0, True
+        return list(candidates), 0, 0, ok
 
     async def js():
         return body
 
+    async def geocode(q):
+        return 37.33, -121.88, q, "San Jose"
+
+    async def reconcile(q, result, label):
+        return result, None, None
+
     ns = {
+        "_normalize_staging_geocode_query": lambda a, c: a, "_geocode_lkp_smart": geocode,
+        "_reconcile_geocode_city": reconcile,
         "HTTPException": _HTTPException, "JSONResponse": lambda b, **k: b, "Request": object,
         "Depends": None, "require_authorized_dispatcher": None, "time": time, "re": re, "logger": log,
         "check_lookup_limits": lookup_limits, "check_rate_limits": shared_limits, "_query_staging_pois": pois,
-        "_haversine_m": lambda *a: 10.0,
+        "_haversine_m": lambda *a: 10.0, "_extract_streetname_from_address": lambda a: None,
     }
     exec(_cut(_MAIN, "apply_staging_override", "_format_coordinate_staging_display",
               *[n for n in re.findall(r"^(_OVERRIDE_\w+|_DISPATCHER_OVERRIDE_LABEL)\b[^\n]*=", _MAIN, re.M)]), ns)
@@ -581,6 +798,18 @@ _CANDS = [{"name": f"Place {i}", "addr": f"{i} Main St, San Jose", "lat": 37.33,
 
 
 class TestLookupEndpoint:
+    def test_says_when_places_were_left_out_or_not_looked_up(self):
+        bare = {"name": "Example Park", "addr": "(address not in OSM)", "lat": 1, "lng": 2}
+        out, _, _ = _lookup(_AT, _CANDS[:2] + [bare, bare])
+        assert (out["nearby_ok"], out["nearby_without_address"], len(out["nearby"])) == (True, 2, 2)
+        out, _, _ = _lookup(_AT, _CANDS, ok=False)
+        assert (out["nearby_ok"], out["nearby"]) == (False, [])
+
+    def test_a_place_named_by_its_address_is_not_written_twice(self):
+        same = {"name": "523 Example Ave", "addr": "523 Example Ave, San Jose, 95116", "lat": 1, "lng": 2}
+        out, _, _ = _lookup(_AT, [same] + _CANDS[:1])
+        assert [n["display"] for n in out["nearby"]] == ["523 Example Ave, San Jose", "Place 1, 1 Main St, San Jose"]
+
     def test_uses_its_own_limit_and_keeps_the_default_radius(self):
         out, seen, _ = _lookup(_AT, _CANDS)
         assert seen["limits"] == ["a@example.com"]
@@ -592,12 +821,15 @@ class TestLookupEndpoint:
 
     @pytest.mark.parametrize("radius", [299, 1201, 0, -1, 10**9, "1200", 800.5, True, [800]])
     def test_a_radius_out_of_bounds_is_refused_before_it_costs_anything(self, radius):
+        seen = {}
         with pytest.raises(_HTTPException) as e:
-            _lookup({**_AT, "radius_m": radius})
+            _lookup({**_AT, "radius_m": radius}, seen=seen)
         assert e.value.status_code == 400
+        assert seen == {"limits": [], "poi": []}
 
-    def test_nothing_about_the_place_is_logged(self):
-        _, _, log = _lookup({**_AT, "radius_m": 900}, _CANDS)
+    @pytest.mark.parametrize("place", [_AT, {"address": "12 Main St, San Jose"}])
+    def test_nothing_about_the_place_is_logged(self, place):
+        _, _, log = _lookup({**place, "radius_m": 900}, _CANDS)
         text = " ".join(log.lines)
         assert log.lines and not re.search(r"37\.33|121\.88|Main St|Place 1", text)
 

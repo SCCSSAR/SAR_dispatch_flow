@@ -125,16 +125,18 @@ nothing and go on.
 
 1. Select a pin, or a row in the list. The card shows its distance from the last known
    position.
-2. Check the place. **Aerial close-up** zooms the photo to the lot. **Google Maps**,
-   **Google satellite** and **Street View** open in a new tab.
+2. Check the place. **Aerial view** shows the block from above, but it is too soft to
+   judge a parking lot. Use **Google satellite** or **Street View** for that. They open
+   in a new tab.
 3. Select **Use this staging**.
 
 The summary, the Slack link and the CalTopo marker change together. **Back to original**
-restores what the app first recommended.
+puts the app's first recommendation back and keeps your other edits to the summary.
 
 If none of the options is right, do one of these:
 
 - Enter an address, a latitude and longitude pair, or a UTM coordinate in the search box.
+  Degrees, minutes and seconds work too: `37°20'10"N 121°53'05"W`.
 - Tap the spot on the map.
 - Move the map, then select **Search this area**.
 
@@ -164,7 +166,8 @@ Use the search box when the form carried no coordinate, or when the officer give
 the radio after the form has arrived.
 
 **UTM is supported.** Enter it as zone, easting, northing — `10S 590309E 4142188N`,
-keeping the `E` and `N` suffixes. The app converts it and renders the staging line as
+keeping the `E` and `N` suffixes on the form (the map's search box adds them if you leave
+them out). The app converts it and renders the staging line as
 `37.42210, -121.97936 — 10S 590309E 4142188N`. Digital-map users get a coordinate their
 phone can search; radio-trained responders still see the UTM they trained on. One line
 serves both.

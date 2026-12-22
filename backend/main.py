@@ -7245,11 +7245,20 @@ async def apply_staging_override(
     # dispatcher (Overpass/Geoapify per STAGING_SOURCE) with a symmetric shadow;
     # `mirrors_ok` now means "the active source returned" — the filter below is unchanged.
     nearby: list[dict] = []
+    # Told to the page so "nothing here" is never said when the lookup failed, or
+    # when places were left out for having no address.
+    nearby_ok = False
+    nearby_without_address = 0
     try:
         candidates, _sc, _cc, mirrors_ok = await _query_staging_pois(
             anchor_lat, anchor_lng, radius_m=search_radius_m, log_compare=False
         )
         if mirrors_ok:
+            nearby_ok = True
+            nearby_without_address = sum(
+                1 for c in candidates
+                if (c.get("addr") or "").strip() in ("", "(address not in OSM)")
+            )
             for c in candidates[:nearby_cap * 2]:  # over-fetch; some get filtered
                 if len(nearby) >= nearby_cap:
                     break
@@ -7285,7 +7294,9 @@ async def apply_staging_override(
                 # recognizability, addr after for operational navigability.
                 # The committed staging line uses this exact string so
                 # responders see "<Name>, <Street, City>" or "<Name>, <City>".
-                display = f"{c['name']}, {addr_clean}"
+                # Places with no name of their own arrive named by their address.
+                display = (addr_clean if addr_clean.startswith(c["name"])
+                           else f"{c['name']}, {addr_clean}")
                 nearby.append({
                     "display": display,
                     "lat": c["lat"],
@@ -7358,6 +7369,8 @@ async def apply_staging_override(
             "label_verbatim": _DISPATCHER_OVERRIDE_LABEL,
         },
         "nearby": nearby,
+        "nearby_ok": nearby_ok,
+        "nearby_without_address": nearby_without_address,
         # DELIBERATELY NOT CONSUMED by the frontend since 2026-07-27 (Bill).
         # A staging override must not rewrite the Event Name: the Event Name
         # identifies the incident and derives from where the subject was last
