@@ -739,6 +739,14 @@
     .smap-status.is-error { color: #f5a8a8; }
     .smap-status.is-success { color: #a8f5a8; }
     .smap-body { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: 0.7rem; }
+    /* A map needs room: on a laptop the results card grows past the 860px
+       column. Margins, not a transform, which would trap the full-screen map. */
+    @media (min-width: 1000px) {
+      #results-card:has(#staging-override-panel.smap-on) {
+        margin-inline: calc((860px - min(1240px, 100vw - 4rem)) / 2);
+      }
+      .smap-body { grid-template-columns: minmax(0, 1fr) 21rem; }
+    }
     .smap-mapcol { min-width: 0; display: flex; flex-direction: column; }
     .smap-mapwrap {
       position: relative; height: 27rem; border-radius: 6px; overflow: hidden;
@@ -846,6 +854,10 @@
       .smap-list { height: auto; min-height: 0; }
       .smap-tools { gap: 4px; right: 8px; }
       .smap-tool { padding: 0 0.55rem; }
+      .smap-mapwrap .leaflet-control-zoom { display: none; }
+      .smap-card-actions { display: grid; grid-template-columns: 1fr 1fr; }
+      .smap-card-actions .smap-btn { padding: 0 0.3rem; font-size: 0.84rem; text-align: center; }
+      .smap-card-actions > :first-child { grid-column: 1 / -1; text-align: center; }
       #smap.smap-full .smap-list { display: none; }
       #smap.smap-full .smap-body { display: flex; }
       #smap.smap-full .smap-mapcol { flex: 1; }
@@ -1260,7 +1272,7 @@
               <button type="button" class="smap-area" id="smap-area" hidden>Search this area</button>
               <div class="smap-hint" id="smap-hint" aria-hidden="true"></div>
             </div>
-            <div class="smap-card" id="smap-card"></div>
+            <div class="smap-card" id="smap-card" tabindex="-1"></div>
           </div>
           <div class="smap-list" id="smap-list"></div>
         </div>
@@ -3923,12 +3935,14 @@
 
   // --- actions --------------------------------------------------------------
 
+  const _SMAP_IDLE = "Choose a pin or a row, search, or tap a spot on the map. Staging changes only when you choose Use this staging.";
+
   function _smapSay(message, level) {
     _smap.status = message ? { message, level: level || "is-info" } : null;
     const el = _smapEl("smap-status");
     if (!el) return;
     el.className = "smap-status " + (level || "is-info");
-    el.textContent = message || "";
+    el.textContent = message || _SMAP_IDLE;
   }
 
   // The name to show for the place in force: what responders get, which for an
@@ -4094,6 +4108,10 @@
       const inner = _smap.map.getBounds().pad(-0.12);
       if (!inner.contains([p.lat, p.lng])) _smapFrame([p]);
     }
+    // One column: the map and the card are above the list, out of sight.
+    if (!fromMap && window.matchMedia("(max-width: 700px)").matches) {
+      _smapEl(_smap.map ? "smap-mapwrap" : "smap-card").scrollIntoView({ block: "start" });
+    }
     if (fromMap) {
       const list = _smapEl("smap-list");
       const row = list && list.querySelector(".is-selected");
@@ -4254,7 +4272,14 @@
     if (_overrideLocked) {
       out.push(_smapNode("p", "", "Staging is locked because you started a dispatch step."));
     }
+    // Redrawing drops keyboard focus to the top of the page. Keep it here.
+    const had = document.activeElement && card.contains(document.activeElement)
+      ? document.activeElement.textContent : null;
     card.replaceChildren(...out);
+    if (had) {
+      const again = [...acts.querySelectorAll(".smap-btn")].find((b) => b.textContent === had && !b.disabled);
+      (again || card).focus({ preventScroll: true });
+    }
   }
 
   function _smapRefresh() {
