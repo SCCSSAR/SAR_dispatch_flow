@@ -14,6 +14,8 @@ import datetime
 import re
 from pathlib import Path
 
+import pytest
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _SECRET_HEALTH_SRC = _REPO_ROOT / "backend" / "secret_health.py"
 _TF_ENVS = ("sccssar-dev", "dev")
@@ -30,6 +32,7 @@ _WARN_DAYS = 30
 _MONITORED_SECRETS: dict[str, int] = {
     "d4h-access-token": 365,
     "everbridge-credentials": 90,
+    "esri-tiles-api-key": 365,
     # "slack-bot-token": 365,          # uncomment when Slack rotation is operationalized
 }
 
@@ -181,13 +184,27 @@ def _production_registry() -> dict[str, int]:
     raise AssertionError("_MONITORED_SECRETS not found at module level in secret_health.py")
 
 
-def _terraform_viewer_secrets(env: str) -> set[str]:
-    """Secret IDs in local.dispatch_runner_viewer_secrets for one Terraform env."""
+def _terraform(env: str) -> str:
+    """One env's main.tf without comments."""
     src = (_REPO_ROOT / "terraform" / "environments" / env / "main.tf").read_text()
-    m = re.search(r"dispatch_runner_viewer_secrets\s*=\s*toset\(\[(.*?)\]\)", src, re.S)
-    assert m, f"dispatch_runner_viewer_secrets block not found in {env}/main.tf"
-    body = "\n".join(line.split("#")[0] for line in m.group(1).splitlines())
-    return set(re.findall(r'"([^"]+)"', body))
+    return re.sub(r"(?m)(^|\s)#.*$", "", src)
+
+
+def _terraform_secrets(env: str, which: str) -> set[str]:
+    """Secret IDs in local.dispatch_runner_<which>_secrets, resource references resolved."""
+    src = _terraform(env)
+    m = re.search(rf"dispatch_runner_{which}_secrets\s*=\s*toset\(\[(.*?)\]\)", src, re.S)
+    assert m, f"dispatch_runner_{which}_secrets block not found in {env}/main.tf"
+    ids = dict(re.findall(r'resource "google_secret_manager_secret" "(\w+)" \{\s*secret_id\s*=\s*"([^"]+)"', src))
+    refs = re.findall(r"google_secret_manager_secret\.(\w+)\.secret_id", m.group(1))
+    return set(re.findall(r'"([^"]+)"', m.group(1))) | {ids[r] for r in refs}
+
+
+def _env_blocks(env: str) -> list[tuple[str, str | None]]:
+    """(variable, secret it is read from or None) for the service, in order."""
+    secret = r'secret\s*=\s*"?(?:google_secret_manager_secret\.)?([\w-]+)'
+    return [(re.search(r'name\s*=\s*"([^"]+)"', b).group(1), (re.search(secret, b) or [None, None])[1])
+            for b in re.findall(r"\n      env \{(.*?)\n      \}", _terraform(env), re.S)]
 
 
 class TestProductionRegistry:
@@ -210,5 +227,39 @@ class TestProductionRegistry:
         therefore silently unmonitored."""
         registry = set(_production_registry())
         for env in _TF_ENVS:
-            missing = registry - _terraform_viewer_secrets(env)
+            missing = registry - _terraform_secrets(env, "viewer")
             assert not missing, f"{env}: no viewer grant for {sorted(missing)}"
+
+    def test_esri_key_is_monitored(self):
+        """It lasts a year at most, and the map falls back without a word."""
+        assert _production_registry()["esri-tiles-api-key"] == 365
+
+
+class TestTerraformSecrets:
+    @pytest.mark.parametrize("env", _TF_ENVS)
+    def test_every_mounted_secret_has_an_accessor_grant(self, env):
+        """A mounted secret without a grant fails the whole revision, not just the map."""
+        src = _terraform(env)
+        ids = dict(re.findall(r'resource "google_secret_manager_secret" "(\w+)" \{\s*secret_id\s*=\s*"([^"]+)"', src))
+        mounted = {ids.get(s, s) for _, s in _env_blocks(env) if s}
+        assert len(mounted) >= 10, "the env blocks were not read"
+        assert mounted <= _terraform_secrets(env, "accessor")
+
+    def test_dev_mounts_the_esri_key_last(self):
+        """Inserting mid-list renames every block after it in the plan."""
+        assert _env_blocks("dev")[-1] == ("ESRI_TILES_API_KEY", "esri-tiles-api-key")
+        assert [name for name, _ in _env_blocks("dev")].count("ESRI_TILES_API_KEY") == 1
+
+    def test_sccssar_dev_does_not_mount_the_esri_key_yet(self):
+        """Its secret is empty until it has its own key, and Cloud Run refuses
+        to start a revision that mounts an empty secret."""
+        assert "ESRI_TILES_API_KEY" not in dict(_env_blocks("sccssar-dev"))
+
+    @pytest.mark.parametrize("env", _TF_ENVS)
+    def test_the_esri_grants_wait_for_the_secret(self, env):
+        """By name alone, a first apply may grant access to a secret that does
+        not exist yet and fail halfway."""
+        for which in ("accessor", "viewer"):
+            assert "esri-tiles-api-key" in _terraform_secrets(env, which)
+            block = _terraform(env).split(f"dispatch_runner_{which}_secrets")[1].split("])")[0]
+            assert "google_secret_manager_secret.esri_tiles_api_key.secret_id" in block

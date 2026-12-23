@@ -125,6 +125,17 @@ take effect immediately.
 
 Restrict every API key to the specific APIs it needs.
 
+After you change the staging map's Esri key, or its allowed addresses, check it:
+
+```bash
+bin/check-map-key.py --project <project-id> --env personal-dev
+```
+
+It exits 0 when the key works at the app's addresses and is refused elsewhere. The app's
+addresses are listed at the top of the script; replace them with yours. An Esri key lasts
+one year at most. Give `bin/rotate-secret.sh` the number of days until the key's end date,
+so the expiry banner is right.
+
 ---
 
 ## Monitoring
