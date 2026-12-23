@@ -524,8 +524,12 @@ def _is_geoapify_junk_park_mirror(name: str, props: dict) -> bool:
     return bool(city and (n == city or (state and n == f"{city}, {state}")))
 
 
-def _geoapify_display_name_mirror(props: dict) -> str:
-    return str(props.get("name") or props.get("address_line1") or "")
+def _geoapify_display_name(props: dict) -> str:
+    """Runs production: main.py cannot be imported here, this function can be lifted out."""
+    src = (Path(__file__).parent / "main.py").read_text(encoding="utf-8")
+    env: dict = {}
+    exec(re.search(r"^def _geoapify_display_name\(.*?(?=^\S)", src, re.M | re.S).group(0), env)
+    return env["_geoapify_display_name"](props)
 
 
 class TestGeoapifyAmenityResolution:
@@ -622,22 +626,36 @@ class TestGeoapifyDisplayName:
     _geoapify_display_name coerces at the parse boundary."""
 
     def test_numeric_name_coerced_to_str(self):
-        assert _geoapify_display_name_mirror({"name": 76}) == "76"
+        assert _geoapify_display_name({"name": 76}) == "76"
 
     def test_string_name_passthrough(self):
-        assert _geoapify_display_name_mirror({"name": "Panera Bread"}) == "Panera Bread"
+        assert _geoapify_display_name({"name": "Panera Bread"}) == "Panera Bread"
 
     def test_falls_back_to_address_line1(self):
-        assert _geoapify_display_name_mirror({"address_line1": "123 Main St"}) == "123 Main St"
+        assert _geoapify_display_name({"address_line1": "123 Main St"}) == "123 Main St"
 
     def test_missing_name_returns_empty(self):
-        assert _geoapify_display_name_mirror({}) == ""
+        assert _geoapify_display_name({}) == ""
+
+    @pytest.mark.parametrize("props,name", [
+        # OSM tags an unnamed park name:absent=yes; Geoapify serves the "yes" as its name.
+        ({"name": "yes", "address_line1": "yes", "datasource": {"raw": {"leisure": "park", "name:absent": "yes"}}}, ""),
+        ({"name": "yes", "datasource": {"raw": {"name": "Holding 5", "name:absent": "yes"}}}, "Holding 5"),
+        ({"name": "yes", "datasource": {"raw": {"name": "yes"}}}, "yes"),     # a shop really called that
+        ({"name": 76, "datasource": {"raw": {"name": 76}}}, "76"),
+        ({"name": "Panera Bread", "datasource": None}, "Panera Bread"),
+        ({"address_line1": "123 Main St"}, "123 Main St"),
+        ({}, ""),
+    ])
+    def test_an_unnamed_place_is_not_called_yes(self, props, name):
+        """Live 2026-12-22: "yes, Aptos" was offered as a park."""
+        assert _geoapify_display_name(props) == name
 
     def test_numeric_name_survives_rank_dedupe(self):
         """End-to-end: a numeric-named candidate must sort/dedup without crashing —
         the exact path that broke on DEVTEST7 (c["name"].lower() at main.py:1094)."""
         cands = [{
-            "name": _geoapify_display_name_mirror({"name": 76}),
+            "name": _geoapify_display_name({"name": 76}),
             "amenity": "fuel", "addr": "1 Landess Ave, San Jose", "dist_m": 400,
         }]
         ranked, _, _ = _rank_dedupe_cap_staging_mirror(cands)

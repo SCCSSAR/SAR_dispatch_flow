@@ -20,6 +20,7 @@ import math
 import re
 import shutil
 import subprocess
+import textwrap
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -1319,6 +1320,35 @@ class TestLkpStaysVisible:
           _rawMapData = h; _smap.ocr = _smapPairOcr(TEXT, h.staging); _smapRefresh(); _rawMapData = Object.assign({}, h, { lkp: h.residence });
           const home = Math.min(...clear(20)); return [both, home];""")
         assert min(r) >= 15
+
+
+class TestHomeIsNeverGuessed:
+    """CalTopo needs the home marker somewhere, so with no home position the server
+    puts it on the LKP. The map must not repeat that as a fact."""
+
+    LABELS = """return mapLog.group.pins.filter((p) => !p.h.click).map((p) => p.o.icon.html.textContent);"""
+
+    @pytest.mark.parametrize("home,labels", [
+        ("{ ...d.lkp, at_lkp: true }", ["LKP"]),             # no home on the form, or it was not found
+        ("{ ...d.lkp }", ["LKP and home"]),                  # last seen at home
+        ("{ lat: 37.33, lng: -121.88 }", ["LKP", "Home"]),
+        ("null", ["LKP"]),
+    ])
+    def test_the_label_says_home_only_when_home_was_found(self, home, labels):
+        assert _page(f"const d = DATA(); d.residence = {home}; await open({{ data: d }}); " + self.LABELS) == labels
+
+    @pytest.mark.parametrize("found,at_lkp", [((37.33, -121.88), None), ((None, None), True)])
+    def test_the_server_says_when_it_put_the_home_marker_on_the_lkp(self, found, at_lkp):
+        """Runs the real block of main.py that places the marker."""
+        src = (_ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+        start = src.index("        res_label_match = re.search(")
+        block = textwrap.dedent(src[start:src.index("        # --- Staging locations: match surviving", start)])
+        env = {"re": re, "summary": "Residence Address: Not recorded\n", "_residence_marker_description_lines": lambda s: ["MP: Test"],
+               "res_lat": found[0], "res_lng": found[1], "map_data": {"lkp": {"lat": 37.34, "lng": -121.89}}}
+        exec(block, env)
+        home = env["map_data"]["residence"]
+        assert home.get("at_lkp") is at_lkp
+        assert (home["lat"], home["lng"]) == (found if found[0] else (37.34, -121.89))
 
 
 class TestFullScreen:
