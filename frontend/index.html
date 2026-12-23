@@ -3880,14 +3880,14 @@
   const _SMAP_ESRI_CREDIT =
     'Powered by <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a> | ' +
     'Esri, Vantor, Earthstar Geographics, and the GIS User Community';
-  // The street map when no Geoapify tiles key is set, or when Geoapify is down.
+  // The street map when the server has no Esri key, or when Esri is down.
   const _SMAP_USGS_STREETS_URL =
     "https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}";
-  // Attribution is a licence condition of all three street-map parties.
+  // Attribution is a licence condition. The text is the service's own copyrightText.
   const _SMAP_STREETS_CREDIT =
-    'Powered by <a href="https://www.geoapify.com/" target="_blank" rel="noopener">Geoapify</a> | ' +
-    '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a> | ' +
-    '<a href="https://openmaptiles.org/" target="_blank" rel="noopener">© OpenMapTiles</a>';
+    'Powered by <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a> | ' +
+    'Map data <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>, ' +
+    'Microsoft, Esri Community Maps contributors, Map layer by Esri';
   const _SMAP_USGS_CREDIT =
     'Map: <a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank" rel="noopener">USGS The National Map</a>';
 
@@ -4873,17 +4873,19 @@
     }));
     const usgs = L.tileLayer(_SMAP_USGS_STREETS_URL, { maxNativeZoom: 16, maxZoom: 20, attribution: _SMAP_USGS_CREDIT });
     const streets = streetsUrl
-      ? L.tileLayer(streetsUrl.replace("{r}", L.Browser.retina ? "@2x" : ""), { maxZoom: 20, attribution: _SMAP_STREETS_CREDIT })
+      // 512-pixel squares, so one covers what four of a usual map's do and is
+      // numbered one level up.
+      ? L.tileLayer(streetsUrl, { tileSize: 512, zoomOffset: -1, maxZoom: 20, attribution: _SMAP_STREETS_CREDIT })
       : usgs;
     _smap.layers = { streets, aerial };
     if (streets !== usgs) {
       let bad = 0;
       streets.on("tileerror", () => {
         bad += 1;
-        // Counted alone, not against good tiles: Geoapify's cache answers for
-        // popular tiles even when the key is dead, which leaves holes. A bad key,
-        // a spent quota or an outage: swap the map and say nothing, because the
-        // dispatcher still has streets and has nothing to do about it.
+        // Counted alone, not against good tiles: nothing lies under the streets,
+        // so a missing square is a blank one. A bad key, a spent quota or an
+        // outage: swap the map and say nothing, because the dispatcher still has
+        // streets and has nothing to do about it.
         if (bad < 4 || _smap.layers.streets === usgs) return;
         console.warn("staging map: street tiles failed, using USGS");
         streets.remove();

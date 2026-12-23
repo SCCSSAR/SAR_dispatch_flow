@@ -6983,9 +6983,9 @@ _OVERRIDE_UTM_MAX_LEN     = 64
 _OVERRIDE_AREA_RADIUS_MAX_M = 1200
 _OVERRIDE_AREA_NEARBY_CAP   = 8
 
-# Street map style for the staging map. osm-bright labels streets, schools and
-# parks, which is what a dispatcher reads the map for.
-_MAP_STREET_STYLE = "osm-bright"
+# Esri street style for the staging map. This one marks parking lots and names
+# businesses, which is what a dispatcher reads the map for.
+_MAP_STREET_STYLE = "open/osm-style"
 
 
 @app.get("/map-config")
@@ -6999,31 +6999,26 @@ async def map_config(
     requests at a time and one map view is 15 to 30 tiles, so looking at the map
     could hold up a dispatch.
 
-    The street key is GEOAPIFY_TILES_API_KEY and ONLY that one. It never falls back to
-    GEOAPIFY_API_KEY: every dispatcher's browser can read what this returns, and
-    the staging search runs on that key's daily credits, so sharing it would let
-    map viewing switch the staging search off. Limit the tiles key to this
-    site's address in the Geoapify console.
+    Both views use ESRI_TILES_API_KEY and nothing else. Never return a Geoapify
+    key here: every dispatcher's browser can read what this returns, and the
+    staging search runs on Geoapify's daily credits, which all free keys in the
+    account share. A copied Esri key can only use up map pictures.
 
-    `streets_url` is null until the key exists. The page then uses the USGS
-    street map, which needs none.
-
-    `aerial_url` is the same for ESRI_TILES_API_KEY (Esri World Imagery). Without
-    it the page uses the county and USGS photos. `blankTile=false` makes Esri
+    Both are null until the key exists. The page then uses the USGS street map
+    and the county and USGS photos, which need none. `blankTile=false` makes Esri
     fail a square it has no photo for, so the photo underneath shows instead of
     a grey "not yet available" picture.
     """
-    key = os.environ.get("GEOAPIFY_TILES_API_KEY", "").strip()
-    url = (
-        f"https://maps.geoapify.com/v1/tile/{_MAP_STREET_STYLE}"
-        f"/{{z}}/{{x}}/{{y}}{{r}}.png?apiKey={key}"
+    key = os.environ.get("ESRI_TILES_API_KEY", "").strip()
+    streets = (
+        "https://static-map-tiles-api.arcgis.com/arcgis/rest/services/static-basemap-tiles-service"
+        f"/v1/{_MAP_STREET_STYLE}/static/tile/{{z}}/{{y}}/{{x}}?token={key}"
     ) if key else None
-    esri = os.environ.get("ESRI_TILES_API_KEY", "").strip()
     aerial = (
         "https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer"
-        f"/tile/{{z}}/{{y}}/{{x}}?blankTile=false&token={esri}"
-    ) if esri else None
-    return JSONResponse({"streets_url": url, "aerial_url": aerial}, headers={"Cache-Control": "no-store"})
+        f"/tile/{{z}}/{{y}}/{{x}}?blankTile=false&token={key}"
+    ) if key else None
+    return JSONResponse({"streets_url": streets, "aerial_url": aerial}, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/apply-staging-override")

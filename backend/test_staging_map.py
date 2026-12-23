@@ -807,14 +807,42 @@ class TestStagingMapFailsSoft:
           _smapReset(); return _smap.on;""")
         assert r is False
 
-    def test_dead_street_tiles_swap_to_the_keyless_map(self):
-        r = _page("""console.warn = () => {}; reply = (c) => c.url.endsWith("/map-config")
-            ? { body: { streets_url: "https://maps.geoapify.com/x/{z}/{x}/{y}{r}.png?apiKey=k" } } : { body: {} };
-          await open(); const g = mapLog.layers.find((l) => l.url.includes("geoapify"));
-          const first = g.shown; for (let i = 0; i < 4; i += 1) g.h.tileerror();
-          return [first, g.shown, mapLog.layers.filter((l) => l.shown).map((l) => l.url)];""")
-        assert r[0] is True and r[1] is False
-        assert len(r[2]) == 1 and "USGSTopo" in r[2][0]
+    BOTH = """console.warn = () => {}; reply = () => ({ body: { streets_url: "https://streets.example/{z}/{y}/{x}?token=k",
+        aerial_url: "https://esri.example/{z}/{y}/{x}?token=k" } });
+      await open(); const by = (u) => mapLog.layers.find((l) => l.url.includes(u));
+      const streets = by("streets.example"), photo = by("esri.example"), flip = () => document.getElementById("smap-layer").click();
+      const shown = () => mapLog.layers.filter((l) => l.shown).map((l) => l.url.split("/")[2] + (/USGS\\w+/.exec(l.url) || [""])[0])
+        .concat(mapLog.county && mapLog.county.shown ? ["county"] : []);
+      const kill = (l) => { for (let i = 0; i < 4; i += 1) l.h.tileerror(); };"""
+
+    @pytest.mark.parametrize("dense", [False, True])
+    def test_esri_streets_use_big_tiles(self, dense):
+        """Its tiles are 512 pixels, one level up from a 256-pixel map's. With
+        only one of the two settings the streets draw at half or double size and
+        every pin sits on the wrong street."""
+        o = _page(f"globalThis.dense = {json.dumps(dense)};" + self.BOTH + "return streets.options;")
+        assert (o["tileSize"], o["zoomOffset"], o["maxZoom"]) == (512, -1, 20)
+        assert "maxNativeZoom" not in o, "it has real tiles at every zoom this map reaches"
+
+    def test_a_dead_key_swaps_both_views(self):
+        r = _page(self.BOTH + """const a = shown(); kill(streets); const b = shown(); flip(); const c = shown(); kill(photo);
+          return { a, b, c, d: shown(), alerts };""")
+        assert r["a"] == ["streets.example"]
+        assert r["b"] == ["basemap.nationalmap.govUSGSTopo"]
+        assert r["c"] == ["basemap.nationalmap.govUSGSImageryOnly", "esri.example"]
+        assert r["d"] == ["basemap.nationalmap.govUSGSImageryOnly", "county"]
+        assert r["alerts"] == []
+
+    def test_a_dead_key_does_not_move_the_dispatcher_to_the_other_view(self):
+        r = _page(self.BOTH + """flip(); kill(streets); const a = [shown(), _smap.layer]; flip(); kill(photo);
+          return [a, [shown(), _smap.layer]];""")
+        assert r[0] == [["basemap.nationalmap.govUSGSImageryOnly", "esri.example"], "aerial"]
+        assert r[1] == [["basemap.nationalmap.govUSGSTopo"], "streets"]
+
+    def test_streets_that_die_after_working_are_still_replaced(self):
+        """Nothing lies under the street map, so a hole in it is a blank square."""
+        r = _page(self.BOTH + "if (streets.h.tileload) streets.h.tileload(); kill(streets); return shown();")
+        assert r == ["basemap.nationalmap.govUSGSTopo"]
 
     @pytest.mark.parametrize("dense", [False, True])
     @pytest.mark.parametrize("z", [11, 16, 18, 19, 20])
@@ -976,11 +1004,13 @@ class TestStagingMapPageWiring:
         assert "#staging-override-panel.smap-on #override-text-controls { display: none; }" in _HTML
         assert "#staging-override-panel:not(.smap-on) #smap { display: none; }" in _HTML
 
-    def test_required_credits(self):
-        m = re.search(r"const _SMAP_STREETS_CREDIT =(.*?);\n", _HTML, re.S).group(1)
-        for part in ("https://www.geoapify.com/", "https://www.openstreetmap.org/copyright",
-                     "© OpenStreetMap contributors", "https://openmaptiles.org/"):
-            assert part in m
+    def test_streets_credit_names_esri_and_openstreetmap(self):
+        """The wording is the service's own copyrightText, plus Esri's "Powered by"."""
+        m = _page(TestStagingMapFailsSoft.BOTH + "return streets.options.attribution;")
+        assert 'Powered by <a href="https://www.esri.com"' in m
+        assert 'href="https://www.openstreetmap.org/copyright"' in m
+        assert re.sub(r"<[^>]+>", "", m).endswith(
+            "Map data © OpenStreetMap contributors, Microsoft, Esri Community Maps contributors, Map layer by Esri")
 
     def test_vendored_leaflet_is_the_published_file(self):
         d = _ROOT / "frontend" / "vendor" / "leaflet-1.9.4"
@@ -1125,20 +1155,20 @@ class TestMapConfigEndpoint:
         return asyncio.run(ns["map_config"]({}))
 
     def test_the_places_key_is_never_sent_to_a_browser(self):
-        body, _ = self._config({"GEOAPIFY_API_KEY": "PLACES-KEY"})
+        """The staging search runs on Geoapify's daily credits, and every free key
+        in the account draws on the same ones."""
+        body, _ = self._config({"GEOAPIFY_API_KEY": "PLACES-KEY", "GEOAPIFY_TILES_API_KEY": "TILES-KEY"})
         assert body == {"streets_url": None, "aerial_url": None}
 
-    def test_the_tiles_key_is_sent_and_not_cached(self):
-        body, headers = self._config({"GEOAPIFY_TILES_API_KEY": " TILES-KEY "})
-        assert body["streets_url"] == (
-            "https://maps.geoapify.com/v1/tile/osm-bright/{z}/{x}/{y}{r}.png?apiKey=TILES-KEY")
-        assert headers == {"Cache-Control": "no-store"}
-
-    def test_the_esri_key_is_sent_only_when_set(self):
+    def test_one_esri_key_serves_streets_and_photo(self):
         body, headers = self._config({"ESRI_TILES_API_KEY": " ESRI-KEY "})
-        assert body == {"streets_url": None, "aerial_url": (
-            "https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer"
-            "/tile/{z}/{y}/{x}?blankTile=false&token=ESRI-KEY")}
+        assert body == {
+            "streets_url": (
+                "https://static-map-tiles-api.arcgis.com/arcgis/rest/services/static-basemap-tiles-service"
+                "/v1/open/osm-style/static/tile/{z}/{y}/{x}?token=ESRI-KEY"),
+            "aerial_url": (
+                "https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer"
+                "/tile/{z}/{y}/{x}?blankTile=false&token=ESRI-KEY")}
         assert headers == {"Cache-Control": "no-store"}
 
     def test_it_needs_a_signed_in_dispatcher(self):
