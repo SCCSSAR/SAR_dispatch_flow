@@ -2568,6 +2568,16 @@ class TestStagingPickList:
 # ---------------------------------------------------------------------------
 
 
+def _production_bare_staging_form(entry_text: str) -> str:
+    """Runs main.py's own `_bare_staging_form` (pure text, no imports needed)."""
+    src = (Path(__file__).parent / "main.py").read_text(encoding="utf-8")
+    m = re.search(r"^def _bare_staging_form\(.*?(?=^\S)", src, re.M | re.S)
+    assert m, "_bare_staging_form not found in main.py"
+    ns = {"re": re}
+    exec(compile(m.group(0), "main.py", "exec"), ns)  # noqa: S102 - production source
+    return ns["_bare_staging_form"](entry_text)
+
+
 def _extract_top_recommendation_bare_form(summary: str) -> str:
     """Mirror of the #1-recommendation bare-form extraction in main.py."""
     m = re.search(
@@ -2584,7 +2594,7 @@ def _extract_top_recommendation_bare_form(summary: str) -> str:
             entry_text = re.sub(
                 r"\s+—\s+Officer-designated staging location.*$", "", entry_text
             )
-            return entry_text.split(". ")[0].strip()
+            return _production_bare_staging_form(entry_text)
     return ""
 
 
@@ -7013,6 +7023,10 @@ class TestOverrideBareStagingForm:
 
     @classmethod
     def _js(cls, text):
+        return cls._js_all([text])[0]
+
+    @classmethod
+    def _js_all(cls, texts):
         node = shutil.which("node")
         if not node:
             pytest.skip("node not available")
@@ -7023,19 +7037,11 @@ class TestOverrideBareStagingForm:
         assert fn, "_overrideBareStagingForm not found"
         prog = fn.group(0) + (
             f"\nconsole.log(JSON.stringify("
-            f"_overrideBareStagingForm({json.dumps(text)})));"
+            f"{json.dumps(texts)}.map(_overrideBareStagingForm)));"
         )
         out = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=30)
         assert out.returncode == 0, out.stderr
         return json.loads(out.stdout)
-
-    @staticmethod
-    def _py_backend_bare(entry_text):
-        """The backend derivation, lifted verbatim from main.py's shape."""
-        if " — " in entry_text:
-            loc, rest = entry_text.split(" — ", 1)
-            return f"{loc.strip()} — {rest.split('. ', 1)[0].strip()}"
-        return entry_text.split(". ", 1)[0].strip()
 
     # --- behaviour ---------------------------------------------------------
 
@@ -7053,13 +7059,81 @@ class TestOverrideBareStagingForm:
         assert self._js("Ortega Park, Sunnyvale. Large park with restrooms.") \
             == "Ortega Park, Sunnyvale"
 
+    # --- no em-dash: an abbreviation is not the end of a sentence -----------
+
+    @classmethod
+    def _assert_page_and_server(cls, cases):
+        """{entry: bare form}. Runs both twins, so neither can drift alone."""
+        page = dict(zip(cases, cls._js_all(list(cases))))
+        server = {t: _production_bare_staging_form(t) for t in cases}
+        assert server == cases
+        assert page == cases
+
+    def test_every_listed_abbreviation_is_kept(self):
+        """Cutting at one names a DIFFERENT place: "600 St. James St" became
+        "600 St"."""
+        self._assert_page_and_server({
+            t: t for t in (
+                f"600 {a}. Example Way, Sampletown" for a in (
+                    "St Ste Mt Mtn Ft Pt Dr Rd Ln Ave Av Blvd Ct Pl Cir Ter Hwy "
+                    "Pkwy Expy Rte Rt Sq Ctr Bldg Apt No Jr Sr Co NE NW SE SW"
+                ).split()
+            )
+        })
+
+    def test_initials_are_kept(self):
+        self._assert_page_and_server({
+            t: t for t in (
+                "Joseph D. Example County Park",
+                "A. B. Example Park, Sampletown",
+                "100 N. Example Ave, Sampletown",
+                "100 U.S. Highway Example, Sampletown",
+            )
+        })
+
+    def test_city_after_an_officers_all_caps_street_type_is_kept(self):
+        """The commonest real shape: officers write "DR. CITY", not "Dr, City"."""
+        t = "123 EXAMPLE DR. SAMPLETOWN, CA"
+        self._assert_page_and_server({t: t})
+
+    def test_prose_after_a_kept_abbreviation_is_still_dropped(self):
+        self._assert_page_and_server({
+            "Joseph D. Example County Park. 0.3 mi from LKP; parking. Well-lit.":
+                "Joseph D. Example County Park",
+            "600 St. James St, Sampletown. Large lot with restrooms.":
+                "600 St. James St, Sampletown",
+        })
+
+    def test_a_distance_ends_the_place_even_after_an_abbreviation(self):
+        """The prompt opens the prose with the distance, so it settles whether
+        "St." closed the address."""
+        self._assert_page_and_server({
+            f"600 Example St. {d} from LKP; parking.": "600 Example St"
+            for d in ("0.3 mi", "~0.3 mi", "<0.1 mi", "3+ mi", "2 mi")
+        })
+
+    def test_a_number_that_is_not_a_distance_is_kept(self):
+        self._assert_page_and_server({
+            t: t for t in (
+                "100 Hwy. 9, Sampletown",
+                "Fire Station No. 5, Sampletown",
+                "Example Rd. 17 Mile Turnout",
+            )
+        })
+
+    def test_a_word_that_only_ENDS_like_an_abbreviation_still_trims(self):
+        """"West" ends in "st", "Example's" in "s", "Peña" in "a"."""
+        self._assert_page_and_server({
+            f"{place}. Large lot.": place
+            for place in ("Example Park West", "Example's", "Plaza Peña")
+        })
+
     def test_separator_is_a_period_SPACE_not_a_bare_period(self):
         """A period NOT followed by a space must not end the sentence.
 
         Finding the discriminating input took two tries and the failure is
         instructive. An abbreviation like "Mt. Hamilton" does NOT work: it
-        contains ". ", so both separators truncate it to "Mt" — and the backend
-        does the same, so that is shared behaviour, not a defect. Only a period
+        contains ". ", so it cannot tell the two separators apart. Only a period
         with no following space (a decimal inside a name) separates them, and
         there ". " is the correct one.
         """
@@ -7089,9 +7163,17 @@ class TestOverrideBareStagingForm:
                   "37.42839, -121.89664 — UTM 10S 596432 4142219",
                   "12345 Mount Rd, San Jose — Highway 9.5 Overlook. 0.3 mi from LKP.",
                   "Joseph D. Grant County Park, San Jose — County park. 0.3 mi from LKP."):
-            assert self._js(t) == self._py_backend_bare(t), t
+            assert self._js(t) == _production_bare_staging_form(t), t
 
     # --- production wiring -------------------------------------------------
+
+    def test_ocr_handler_writes_the_field_with_the_tested_helper(self):
+        tree = ast.parse((Path(__file__).parent / "main.py").read_text(encoding="utf-8"))
+        ocr = next(n for n in tree.body
+                   if isinstance(n, ast.AsyncFunctionDef) and n.name == "ocr")
+        values = [ast.unparse(n.value) for n in ast.walk(ocr)
+                  if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) == "_top_rec_bare"]
+        assert values == ["''", "_bare_staging_form(_entry_text)"]
 
     def test_field_gets_the_bare_form_and_item_keeps_the_full_text(self):
         src = self._src()
@@ -11262,10 +11344,7 @@ class TestTopRecBareExtraction:
         entry_text = re.sub(
             r"\s+—\s+Officer-designated staging location.*$", "", entry_text
         )
-        if " — " in entry_text:
-            _loc, _rest = entry_text.split(" — ", 1)
-            return f"{_loc.strip()} — {_rest.split('. ', 1)[0].strip()}"
-        return entry_text.split(". ", 1)[0].strip()
+        return _production_bare_staging_form(entry_text)
 
     def test_period_in_location_not_truncated(self):
         out = self._top_rec_bare(

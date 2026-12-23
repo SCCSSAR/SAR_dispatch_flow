@@ -2776,8 +2776,8 @@
   // The bare, one-line form of a staging entry, for the
   // "Staging Area for Resources:" field (issue #737).
   //
-  // MIRROR of `_top_rec_bare` in main.py — the backend writes that field with
-  // the bare form, so an override that wrote the full recommendation line gave
+  // TWIN of `_bare_staging_form` in main.py: change both together. The backend
+  // writes that field with the bare form, so an override that wrote the full recommendation line gave
   // one field two renderings depending only on which path last touched it. Same
   // class as the Locked Decision "One coordinate, one rendering" (#668).
   //
@@ -2786,13 +2786,25 @@
   // "Joseph D. Grant County Park" contains ". " and a whole-string split
   // truncates it to "Joseph D". Only the type's trailing prose is trimmed.
   //
-  // Identity for inputs with no em-dash (free-text and canonical-facility
-  // picks) and for the #668 coordinate display, which carries an em-dash but no
+  // With no em-dash (searches, free text, canonical-facility picks) the place
+  // runs to the first ". " that is not an abbreviation. Doubt KEEPS text: extra
+  // prose is untidy, but "600 St" is a different place. A distance after the
+  // period always ends the place, because the prompt opens the prose with it.
+  //
+  // Identity for the #668 coordinate display, which carries an em-dash but no
   // sentence break — that string must survive verbatim or the UTM tail is lost.
   function _overrideBareStagingForm(text) {
     const t = String(text || "").trim();
     const i = t.indexOf(" — ");
-    if (i === -1) return t.split(". ")[0].trim();
+    if (i === -1) {
+      const abbreviation = /(?:^|[\s.,(&\/-])(?:[a-z]|st|ste|mt|mtn|ft|pt|dr|rd|ln|ave?|blvd|ct|pl|cir|ter|hwy|pkwy|expy|rte?|sq|ctr|bldg|apt|no|jr|sr|co|ne|nw|se|sw)$/i;
+      const distance = /^[~<]?\d[\d.]*\+? ?mi\b/i;
+      let cut = t.indexOf(". ");
+      while (cut !== -1 && abbreviation.test(t.slice(0, cut)) && !distance.test(t.slice(cut + 2))) {
+        cut = t.indexOf(". ", cut + 2);
+      }
+      return (cut === -1 ? t : t.slice(0, cut)).trim();
+    }
     return `${t.slice(0, i).trim()} — ${t.slice(i + 3).split(". ")[0].trim()}`;
   }
 
