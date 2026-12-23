@@ -140,12 +140,14 @@ locals {
     "google-maps-api-key",
     "geoapify-api-key",
     "d4h-access-token",
+    google_secret_manager_secret.esri_tiles_api_key.secret_id,
   ])
 
   dispatch_runner_viewer_secrets = toset([
     "d4h-access-token",
     "everbridge-credentials",
     "slack-bot-token",
+    google_secret_manager_secret.esri_tiles_api_key.secret_id,
   ])
 }
 
@@ -297,6 +299,19 @@ resource "google_secret_manager_secret" "google_maps_api_key" {
 
 resource "google_secret_manager_secret" "geoapify_api_key" {
   secret_id = "geoapify-api-key"
+  replication {
+    auto {}
+  }
+  lifecycle {
+    ignore_changes = [labels]
+  }
+  depends_on = [google_project_service.apis]
+}
+
+# Optional. The staging map hands this key to every signed-in browser, so it has
+# basemap access only and nothing else may use it. See SECURITY.md.
+resource "google_secret_manager_secret" "esri_tiles_api_key" {
+  secret_id = "esri-tiles-api-key"
   replication {
     auto {}
   }
@@ -672,6 +687,19 @@ resource "google_cloud_run_v2_service" "dispatch" {
       env {
         name  = "EVERBRIDGE_SUPPRESSED_GROUP_IDS"
         value = var.everbridge_suppressed_group_ids
+      }
+
+      # Esri key for the staging map's streets and photo. Without it the map uses
+      # USGS and county pictures. The secret needs a version BEFORE this apply:
+      # Cloud Run rejects a revision that mounts an empty secret.
+      env {
+        name = "ESRI_TILES_API_KEY"
+        value_source {
+          secret_key_ref {
+            secret  = "esri-tiles-api-key"
+            version = "latest"
+          }
+        }
       }
 
 

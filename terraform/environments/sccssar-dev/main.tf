@@ -180,12 +180,14 @@ locals {
     "google-maps-api-key",
     "geoapify-api-key",
     "d4h-access-token",
+    google_secret_manager_secret.esri_tiles_api_key.secret_id,
   ])
 
   dispatch_runner_viewer_secrets = toset([
     "d4h-access-token",
     "everbridge-credentials",
     "slack-bot-token",
+    google_secret_manager_secret.esri_tiles_api_key.secret_id,
   ])
 }
 
@@ -344,6 +346,19 @@ resource "google_secret_manager_secret" "google_maps_api_key" {
 
 resource "google_secret_manager_secret" "geoapify_api_key" {
   secret_id = "geoapify-api-key"
+  replication {
+    auto {}
+  }
+  lifecycle {
+    ignore_changes = [labels]
+  }
+  depends_on = [google_project_service.apis]
+}
+
+# Optional. The staging map hands this key to every signed-in browser, so it has
+# basemap access only and nothing else may use it. See SECURITY.md.
+resource "google_secret_manager_secret" "esri_tiles_api_key" {
+  secret_id = "esri-tiles-api-key"
   replication {
     auto {}
   }
@@ -725,6 +740,10 @@ resource "google_cloud_run_v2_service" "dispatch" {
         name  = "EVERBRIDGE_SUPPRESSED_GROUP_IDS"
         value = var.everbridge_suppressed_group_ids
       }
+
+      # ESRI_TILES_API_KEY is deliberately absent. This env's esri-tiles-api-key
+      # secret has no version until it gets its own key, and Cloud Run rejects a
+      # revision that mounts an empty secret. The map works without it.
 
 
       startup_probe {

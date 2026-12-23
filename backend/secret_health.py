@@ -17,6 +17,7 @@ _WARN_DAYS = 30  # surface banner when this many days or fewer remain
 _MONITORED_SECRETS: dict[str, int] = {
     "d4h-access-token": 365,
     "everbridge-credentials": 90,
+    "esri-tiles-api-key": 365,
     # "slack-bot-token": 365,          # uncomment when Slack rotation is operationalized
 }
 

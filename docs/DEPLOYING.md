@@ -117,7 +117,7 @@ is required.
 | `dispatch-google-client-id` | Yes | The OAuth client ID from step 4 |
 | `geoapify-api-key` | Effectively yes | Staging POI lookup. Optional only in the sense that the app still starts without it |
 | `google-maps-api-key` | No | Address spelling-correction fallback and intersection geocoding |
-| `esri-tiles-api-key` | No | Esri street map and aerial photo on the staging map. Without it the map uses USGS streets and photos. Every signed-in browser can read this key, so give it basemap access only and limit it to your app's addresses |
+| `esri-tiles-api-key` | No | Esri street map and aerial photo on the staging map. Without it the map uses USGS streets and photos. Every signed-in browser can read this key, so give it basemap access only and limit it to your app's addresses. Cloud Run gives a service two addresses: list both. The secret must have a version before you mount it |
 | `caltopo-credential-id`, `caltopo-credential-secret`, `caltopo-team-id` | No | CalTopo Team API, for incident maps |
 | `everbridge-credentials` | No | Everbridge REST API, for notification and polling |
 | `slack-bot-token`, `slack-so-coordinator-email` | No | Slack incident channels |
