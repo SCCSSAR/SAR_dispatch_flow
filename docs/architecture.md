@@ -119,6 +119,11 @@ A dispatcher uploads a photo of a handwritten call-out form **or a digitally-fil
     │     against everbridge-poll and d4h-per-yes-sync queues (OIDC-signed)
     └─► Firestore — rate_limits collection (per-user) +
                     incidents collection (24 h TTL on expire_at, EB+Slack only)
+
+Dispatcher's browser → map pictures for the staging map, never through Cloud Run:
+    ├─► Esri — street map and aerial photo (key from GET /map-config)
+    ├─► USGS The National Map (keyless) — under the Esri photo; backup street map
+    └─► Santa Clara County GIS (keyless) — backup aerial photo inside the county
 ```
 
 ---
@@ -869,7 +874,7 @@ A complete form submission, step by step. **Typical total time from photo upload
 | **Residence address** | Never | Gemini (extracted in Pass 1). Nominatim (geocoding query — street address without apartment number). Google Maps Geocoding API (fallback — same conditions as LKP). CalTopo: yes — in the Residence marker label. Cloud Logging: never. |
 | **At-risk factors, medical history** | Never | Gemini (Pass 1 and Pass 2 — used to determine Koester subject category). No other services receive this. Cloud Logging: never. |
 | **Staging recommendations** | Never | Gemini (Pass 2 — formatted). CalTopo: yes — staging marker labels and descriptions. Slack: the first staging entry is posted as its own pinned message, carrying Apple and Google Maps links. |
-| **LKP coordinates (lat/lng)** | Never | Staging source — Geoapify Places API and/or Overpass (query center point only — no address or name). US Census Geocoder (every dispatch) and Open-Meteo Elevation (only when classified rural), both **rounded to 3 dp (~110 m)**, for the LPB environment line. CalTopo (map centering and markers). Frontend (parsed for Google Maps link). Cloud Logging: yes — lat/lng logged at neighborhood granularity (e.g., `Geocoded LKP: 37.40, -121.88 (Berryessa, San Jose)`). Never full precision in logs. |
+| **LKP coordinates (lat/lng)** | Never | Map picture providers: never the coordinate itself, only which map squares are on screen. Staging source — Geoapify Places API and/or Overpass (query center point only — no address or name). US Census Geocoder (every dispatch) and Open-Meteo Elevation (only when classified rural), both **rounded to 3 dp (~110 m)**, for the LPB environment line. CalTopo (map centering and markers). Frontend (parsed for Google Maps link). Cloud Logging: yes — lat/lng logged at neighborhood granularity (e.g., `Geocoded LKP: 37.40, -121.88 (Berryessa, San Jose)`). Never full precision in logs. |
 | **Google Doc content (textarea text — incident summary, staging, Koester)** | Yes — dispatcher's own Google Drive | Google Docs API (`documents.batchUpdate` — doc body). Google Drive API (`files.create` + `permissions.create` — file creation and sharing). Doc is created in the dispatcher's Drive under their account. Cloud Logging: doc ID only (not full URL, not content). Content includes MP name, LKP, residence, staging — not logged to Cloud Run. |
 | **Everbridge notification body (MP info, staging, dispatcher OCEAN#)** | Yes — Everbridge tenant | Everbridge REST API (`POST /notifications/{org}` or `POST /notificationTemplates/{org}` in safe mode). Recipient SMS/email/voice paths managed by Everbridge per-contact policy. Subject to Everbridge enterprise terms. Cloud Logging: notification ID only — no body, no recipient list. |
 | **Slack incident channel content (welcome line, MP name + age/gender/at-risk, staging links, CalTopo URL, responder confirmations)** | Yes — Slack workspace | Slack Web API (`conversations.create`, `conversations.invite`, `chat.postMessage`, `pins.add`). Channel is private; only invited members can read — the initial set (dispatcher + SO Coordinator + `@active_incident_management` group members) plus, in full mode, confirmed YES responders as they reply. Slack workspace is on the Pro plan via Slack for Nonprofits — message history is unlimited. Cloud Logging: channel ID + message timestamps only — no body. |
@@ -889,6 +894,14 @@ A complete form submission, step by step. **Typical total time from photo upload
 - **Google Maps Geocoding API** — receives street addresses (fallback when Nominatim fails). Subject to Google Maps Platform Terms. Only the LKP and Residence addresses are sent — no subject names, DOBs, or case numbers.
 - **Geoapify Places API** — primary staging source; receives only GPS coordinates (no PII). Per-project API key in the `geoapify-api-key` secret.
 - **Overpass API (OSM)** — staging fallback; receives only GPS coordinates (no PII).
+- **Map picture providers** — the dispatcher's browser loads the staging map's squares straight from these. Each sees the viewer's internet address, the app's web address, and which map area is on screen. The map opens near the LKP, so that is the neighborhood of an active search. None of them receives the form, a name, or what a dispatcher types in the search box: the page and our backend turn each search into a coordinate first.
+
+  | View | Main source | Backup |
+  |---|---|---|
+  | Streets | Esri `open/osm-style` (`static-map-tiles-api.arcgis.com`) | USGS street map (`basemap.nationalmap.gov`) |
+  | Aerial | Esri World Imagery (`ibasemaps-api.arcgis.com`), with the USGS photo under it | County 2024 photo (`tiles.arcgis.com`), and USGS outside the county |
+
+  Esri is used only when `ESRI_TILES_API_KEY` is set. Without a key, or after four failed squares, the page uses the backups, which need none. Finding staging places is separate and unchanged: Geoapify, with Overpass as the backup.
 - **CalTopo** — receives marker labels that include MP name, DOB, and addresses. Credentials are HMAC-SHA256 signed. Data is protected within the team's CalTopo account.
 - **Google Docs / Drive APIs** — receives the full textarea content (incident summary, LPB questionnaire, staging, Koester analysis) when the dispatcher clicks "Google Doc". Data is stored in the dispatcher's own Google Drive under the dispatcher's Google account. Access token is short-lived (`drive.file` scope, ~1 hour), forwarded to the backend in the POST body. No service account; no server-side credential. Rate limiting applies via the shared Firestore limiter.
 - **Everbridge** — receives the notification body (event name, MP info, staging, dispatcher OCEAN#) and recipient group selection. Subject to Everbridge enterprise terms (County of Santa Clara tenant). The `everbridge-credentials` service account is scoped to a single SHO-SAR Dispatcher persona with explicitly-granted group visibility.
@@ -1292,6 +1305,8 @@ $GCLOUD logging read "textPayload:\"Google Maps\"" \
 | Artifact Registry | ~$0 | Small image, low egress |
 | Nominatim / Overpass | $0 | Free OSM services (Overpass now staging fallback only) |
 | Geoapify Places API | ~$0 at SCCSSAR volumes | Free tier; 2 calls (civic + commercial) per staging lookup. Per-project key in `geoapify-api-key`. |
+| Esri map pictures | $0 expected | 2M a month free, then $0.15 per 1,000 (December 2026). One dispatcher moving the map hard for several minutes used about 1,300. |
+| USGS / Santa Clara County map pictures | $0 | Public services, no key |
 | Google Maps Geocoding API | ~$0 at SCCSSAR volumes | See pricing note below |
 | Google Docs API | $0 | No per-request billing. Quota: 300 req/min/project. ~2 API calls per button click. |
 | Google Drive API | $0 | No per-request billing. Quota: 1000 req/100sec/user. ~5 `permissions.create` calls per click (one per dispatcher). Doc lives in dispatcher's Drive — no server storage quota. |
@@ -1312,6 +1327,7 @@ $GCLOUD logging read "textPayload:\"Google Maps\"" \
 | Vertex AI (Gemini) | Every request — no free tier | First form submission ($0.005–$0.012/form) |
 | Google Maps Geocoding | After $200/month in calls | ~40,000 geocode calls/month; not realistic at operational volume |
 | Geoapify Places API | After the free-tier daily request quota | Not realistic — 2 calls per staging lookup, 2–4 activations/month |
+| Esri map pictures | After 2M a month, and only with pay-as-you-go switched on in the ArcGIS account | Not realistic — over 100 hours of heavy map use a month |
 | Nominatim / Overpass | Never — free OSM | N/A |
 
 ### Cost Controls

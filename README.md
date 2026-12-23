@@ -85,11 +85,12 @@ Everything below is live and in use on the team environment.
   the dispatcher that the options are farther out than usual.
 - Staging picked on a map: the LKP, every recommendation, the officer's choice and the
   team's regular sites as pins, with an aerial view and Google Maps links. Search by
-  address, lat/lng or UTM, tap a spot, or search the area on screen. The map needs no paid
-  service: it runs on USGS maps, or on Geoapify street tiles if you add a key for them.
-  With no key, the sharp aerial photo covers Santa Clara County only, and everywhere else
-  is the softer USGS photo. An Esri key (`ESRI_TILES_API_KEY`) makes it sharp nearly
-  everywhere: 2 million tiles a month are free, then $0.15 per 1,000 (December 2026).
+  address, lat/lng or UTM, tap a spot, or search the area on screen. The map works with no
+  key at all, on USGS streets and photos. With no key, the sharp aerial photo covers Santa
+  Clara County only, and everywhere else is the softer USGS photo. One Esri key
+  (`ESRI_TILES_API_KEY`) adds a street map that marks parking lots, and a photo that is
+  sharp nearly everywhere: 2 million tiles a month are free, then $0.15 per 1,000
+  (December 2026).
 - Koester LPB range-ring analysis, rendered as text, miles first.
 
 **Dispatch**
@@ -134,6 +135,7 @@ Browser (plain HTML/JS — no framework)
             → Google Docs / Drive           (Working Notes — dispatcher OAuth, drive.file)
             → Cloud Tasks                   (polling scheduler)
             → Firestore                     (rate limits + incident state, 24h TTL)
+    → Esri, USGS, Santa Clara County GIS    (staging map pictures, straight to the browser)
 ```
 
 The backend is a single FastAPI service deployed to Google Cloud Run (gen2, scales to
@@ -175,6 +177,7 @@ For a full technical walkthrough, see [`docs/architecture.md`](docs/architecture
 - **Geoapify** API key — staging POI lookup (Overpass/OSM remains as a fallback; see
   [`docs/DEPLOYING.md`](docs/DEPLOYING.md) for why a new deployment should not start there)
 - **Google Maps** Geocoding API key — spelling-correction fallback for addresses
+- **Esri** (ArcGIS Location Platform) API key — sharper staging map. The map works without it
 - **CalTopo** Team account — incident map creation
 - **Everbridge** REST credentials — responder notification and polling
 - **Slack** bot token — private incident channels
