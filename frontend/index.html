@@ -831,7 +831,7 @@
     .smap-pin.is-selected i, .smap-pin.is-hover i { box-shadow: 0 0 0 4px #ffa547, -1px 2px 4px rgba(0,0,0,0.45); }
     .smap-pin.is-inuse { transform: scale(1.18); transform-origin: 22px 46px; }
     /* The LKP label hangs BELOW its point and pins stand above theirs, so a
-       place exactly on the LKP hides neither. */
+       place exactly on the LKP hides neither. _smapSpread keeps the others off. */
     .smap-flagbox { position: absolute; }
     .smap-flagbox::before {
       content: ""; position: absolute; left: -6px; top: -6px; width: 12px; height: 12px;
@@ -3954,11 +3954,10 @@
     return `${d(mi)} mi (${d(km)} km)`;
   }
 
-  // What a responder's phone searches: recommendation 1 up to the first em-dash.
-  // Same rule as parseOcrResult's stagingRec, so the link a dispatcher checks
-  // here is the link Slack posts.
+  // What a responder's phone searches. Read the way Slack's link is read, so the
+  // link a dispatcher checks here is the link Slack posts.
   function _smapLinkText(address) {
-    return String(address || "").split("—")[0].trim();
+    return parseOcrResult(`1. ${address || ""}`).stagingRec || "";
   }
 
   function _smapGoogleUrl(address) {
@@ -3971,12 +3970,13 @@
   // measured one beside it.
   function _smapDescribe(text) {
     const parts = String(text || "").split(" — ").map((s) => s.trim());
-    const loc = parts[0];
+    const loc = _smapLinkText(parts[0]);
     // The officer label carries a dash of its own ("… — dispatcher
     // discretion)"), so everything from a label onward is label.
     const label = parts.findIndex((p) =>
       p.includes(_OFFICER_OVERRIDE_LABEL) || p.includes(_DISPATCHER_OVERRIDE_LABEL));
-    const about = (label > 1 || label === -1) ? (parts[1] || "") : "";
+    const about = loc !== parts[0] ? parts[0].slice(loc.length)   // no dash after the place
+      : (label > 1 || label === -1) ? (parts[1] || "") : "";
     const cut = about.search(/\.\s+(?=~?\d|parking|restrooms|well-lit|lighting)/i);
     const kind = (cut === -1 ? about : about.slice(0, cut)).replace(/\.$/, "").trim();
     const details = (cut === -1 ? "" : about.slice(cut + 1).trim())
@@ -4222,6 +4222,23 @@
     return all;
   }
 
+  // "55 North 7th Street, San Jose" and "Example School, 55 N 7th St" are both
+  // "55 n 7th st". "" when the text has no house number.
+  const _SMAP_SHORT = { north: "n", south: "s", east: "e", west: "w", street: "st", avenue: "ave", road: "rd",
+    drive: "dr", boulevard: "blvd", lane: "ln", court: "ct", place: "pl", parkway: "pkwy", highway: "hwy",
+    circle: "cir", terrace: "ter", expressway: "expy", square: "sq" };
+  function _smapStreetKey(text) {
+    const part = String(text || "").split(/,|—/).map((s) => s.trim()).filter((s) => /^\d+[a-z]?\s/i.test(s)).pop();
+    return part ? part.toLowerCase().replace(/\./g, "").split(/\s+/).map((w) => _SMAP_SHORT[w] || w).join(" ") : "";
+  }
+
+  // The list and the search can place one address a little apart. Farther than
+  // 500 m, one of the two is wrong, so both stay in view.
+  function _smapSamePlace(listed, found) {
+    const d = _smapDistanceM(listed, found), key = _smapStreetKey(found.display);
+    return d < 15 || (d < 500 && !!key && key === _smapStreetKey(listed.address));
+  }
+
   // --- actions --------------------------------------------------------------
 
   // Without the map picture there is nothing to tap.
@@ -4283,8 +4300,13 @@
     _overrideResetUI();
     _smap.clash = false;
     const now = _stagingSnapshotOf(ta.value);
-    const back = now.rec || now.line ? "The original staging is back." : "Your choice is removed, so there is no staging yet.";
+    // Undo goes back to the summary as it was before the first choice. If staging
+    // was edited by hand by then, that is what returns, and the guard still blocks it.
+    const edited = _smapTypedOver() && !!(now.rec || now.line);
+    const back = edited ? "Your choice is removed. The staging you edited in the summary is back, and the dispatch buttons stop until you choose a place."
+      : now.rec || now.line ? "The original staging is back." : "Your choice is removed, so there is no staging yet.";
     if (retyped) _smapSay(`${back} ${_SMAP_RETYPED} Your other edits are kept.`, "is-warn");
+    else if (edited) _smapSay(back, "is-warn");
     else _smapSay(`${back} Your other edits to the summary are kept.`, "is-info");
     if (document.activeElement === document.body) _smapEl("smap-card").focus({ preventScroll: true });
   }
@@ -4406,7 +4428,7 @@
     (result.nearby || []).forEach((n) => {
       if (!_smapHasPos(n)) return;
       // A recommendation found again would be a second pin on the same spot.
-      if (listed.some((r) => _smapDistanceM(r, n) < 15)) { repeats += 1; return; }
+      if (listed.some((r) => _smapSamePlace(r, n))) { repeats += 1; return; }
       // "<name>, <address>", and a name can hold a comma, so cut at the house
       // number when there is one.
       const num = n.display.search(/,\s*\d/);
@@ -4717,13 +4739,18 @@
   // --- drawing: the map -------------------------------------------------------
 
   // Push overlapping pins apart so every number can be read. `pts` are screen
-  // positions; returns how far to draw each pin from its true position.
-  function _smapSpread(pts, gap = 27) {
+  // positions; returns how far to draw each pin from its true position. `labels`
+  // are { x, y, half }: a dot with its name under it, `half` its half width.
+  function _smapSpread(pts, gap = 27, labels = []) {
     // Each pin takes the nearest free spot at or above its true position.
     // Never below it: the LKP label hangs there. Worked out in list order, so
     // selecting a place does not make the pins jump.
     const placed = [];
-    const room = (x, y) => Math.min(...placed.map((q) => Math.hypot(q.x - x, q.y - y)), Infinity);
+    // From the middle of a pin (23 above its point, 16 across) to a box.
+    const box = (x, y, l, t, r, b) => Math.hypot(Math.max(l - x, 0, x - r), Math.max(t - y + 23, 0, y - 23 - b)) + gap - 16;
+    const room = (x, y) => Math.min(...placed.map((q) => Math.hypot(q.x - x, q.y - y)),
+      ...labels.map((o) => Math.min(box(x, y, o.x - 6, o.y - 6, o.x + 6, o.y + 6),
+        box(x, y, o.x - o.half, o.y + 11, o.x + o.half, o.y + 33))), Infinity);
     return pts.map((p) => {
       let best = { x: 0, y: 0 }, most = room(p.x, p.y);
       for (let r = 14; r <= 63 && most < gap; r += 7) {
@@ -4770,19 +4797,21 @@
     const lkp = _smapLkp();
     const home = _rawMapData && _rawMapData.residence;
     const homeAtLkp = lkp && _smapHasPos(home) && _smapDistanceM(lkp, home) < 30;
+    const labels = [];
     const flag = (at, text, cls, title) => {
+      labels.push(Object.assign({ half: 10 + text.length * 3.6 }, _smap.map.latLngToLayerPoint([at.lat, at.lng])));
       const el = _smapNode("div", "smap-flagbox");
       el.append(_smapNode("div", `smap-flag ${cls}`, text));
       L.marker([at.lat, at.lng], {
         icon: L.divIcon({ className: "", html: el, iconSize: [0, 0], iconAnchor: [0, 0] }),
-        interactive: false, keyboard: false, title, zIndexOffset: -1000,
+        interactive: false, keyboard: false, title, zIndexOffset: 3000,   // over the lines of moved pins; the pins keep off it
       }).addTo(_smap.pins);
     };
     if (lkp) flag(lkp, homeAtLkp ? "LKP and home" : "LKP", "", "Last known position");
     if (_smapHasPos(home) && !homeAtLkp) flag(home, "Home", "is-res", "Subject's residence");
     const shown = places.filter(_smapHasPos);
     const at = shown.map((p) => _smap.map.latLngToLayerPoint([p.lat, p.lng]));
-    const off = _smapSpread(at, _smap.touch || window.matchMedia("(max-width: 700px)").matches ? 32 : 27);
+    const off = _smapSpread(at, _smap.touch || window.matchMedia("(max-width: 700px)").matches ? 32 : 27, labels);
     // The middle of each pin as drawn. The boxes that take the tap overlap and
     // sit at the true positions, so the one on top is often not the one seen.
     const faces = shown.map((p, i) => ({ id: p.id, x: at[i].x + off[i].x, y: at[i].y + off[i].y - 23 }));
@@ -4818,7 +4847,11 @@
   }
 
   // Frame the LKP with `places`, or with the recommendations. The SAR sites are
-  // left out of the default frame: they can be 30 km away.
+  // left out of the default frame: they can be 30 km away. So is a recommendation
+  // over 50 km out, which is nearly always a misread address: framing it shrinks
+  // the others to one dot. It keeps its pin, its row and its warning, and Show
+  // all still reaches it.
+  const _SMAP_REGION_M = 50000;
   const _SMAP_PAD = { paddingTopLeft: [50, 70], paddingBottomRight: [50, 40] };
 
   function _smapFrameZoom(places) {
@@ -4831,14 +4864,15 @@
   // Everything drawn, but for a mutual aid search the two home sites are a
   // county away and would shrink the rest to one dot.
   function _smapShowAll() {
-    _smapFrame(_smapPlaces().filter((p) => p.kind !== "site" || p.inUse || p.distM == null || p.distM < 50000));
+    _smapFrame(_smapPlaces().filter((p) => p.kind !== "site" || p.inUse || p.distM == null || p.distM < _SMAP_REGION_M));
   }
 
   function _smapFrame(places) {
     const m = _smap.map;
     if (!m) return;
     const lkp = _smapLkp();
-    const show = (places || _smapPlaces().filter((p) => p.inUse || p.kind === "rec" || p.kind === "officer"))
+    const show = (places || _smapPlaces().filter((p) =>
+      p.inUse || ((p.kind === "rec" || p.kind === "officer") && (p.distM == null || p.distM < _SMAP_REGION_M))))
       .filter(_smapHasPos);
     const pts = show.map((p) => [p.lat, p.lng]);
     if (lkp) pts.push([lkp.lat, lkp.lng]);
@@ -4948,6 +4982,8 @@
   function _smapFull(on) {
     const box = _smapEl("smap");
     if (!box) return;
+    const was = box.classList.contains("smap-full");
+    if (on && !was) _smap.pageY = window.scrollY;
     box.classList.toggle("smap-full", on);
     document.body.style.overflow = on ? "hidden" : "";
     _smapEl("smap-expand").textContent = on ? "Close full screen" : "Full screen";
@@ -4955,9 +4991,12 @@
       // In the page one finger scrolls the page. Full screen has nothing to
       // scroll, so one finger moves the map there.
       if (on || !_smap.touch) _smap.map.dragging.enable(); else _smap.map.dragging.disable();
+      // Keeps the middle of the map where it is. Only Show all moves it.
       _smap.map.invalidateSize({ animate: false });
-      _smapFrame(null);
     }
+    // The page is shorter while the map is out of it, so the browser may have
+    // moved it. Chrome puts it back by itself; Safari does not.
+    if (was && !on) window.scrollTo(0, _smap.pageY);
   }
 
   function _smapLoadLib() {
@@ -6183,7 +6222,11 @@
 
     // Extract first staging recommendation address (line starting with "1.")
     const stagingMatch = text.match(/^1\.\s+([^\n—]+)/m);
-    const stagingRec = stagingMatch ? stagingMatch[1].trim() : null;
+    // A line the model wrote without its dash runs on into "0.3 mi from LKP; …",
+    // and all of it would become the responders' map search. Cut at those exact
+    // words only: an officer's "2 mi north of the summit" is part of the place.
+    const stagingRec = stagingMatch
+      ? stagingMatch[1].replace(/\.\s+[~<]?\d+(?:\.\d+)?\+?\s*mi from LKP\b.*$/, "").trim() : null;
 
     // Extract geocoded LKP coordinates for map buttons
     const llMatch = text.match(/^LKP_LL:\s*([-\d.]+),([-\d.]+)/m);
