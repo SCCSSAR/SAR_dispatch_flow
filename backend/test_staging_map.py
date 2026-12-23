@@ -88,7 +88,8 @@ const _clearStaleLocalityBanner = () => {};
 const calls = []; let reply = () => ({ ok: true, status: 200, body: {} });
 const fetch = async (url, opt) => {
   const c = { url, body: opt && opt.body ? JSON.parse(opt.body) : null }; calls.push(c);
-  const r = await reply(c);
+  const gaveUp = opt && opt.signal && opt.signal.addEventListener && new Promise((_, no) => opt.signal.addEventListener("abort", () => no(opt.signal.reason)));
+  const r = await (gaveUp ? Promise.race([reply(c), gaveUp]) : reply(c));
   return { ok: r.ok !== false && (r.status || 200) < 400, status: r.status || 200,
            headers: { get: (h) => (r.headers || {})[h] || null }, json: async () => r.body };
 };
@@ -942,6 +943,40 @@ class TestStagingMapSearchFormats:
         assert r[2] == ["10S 590309E 4142188N", "10S 590500E 4142500N"]
 
 
+class TestFormWithNoLkp:
+    """The app then anchors on the home address, so the officer's words sit on
+    an "LKP" whose text is only a placeholder. It must never become staging."""
+
+    @staticmethod
+    def _run(blank, home, label, run):
+        return _page(f"""const d = DATA(); d.lkp.label = {json.dumps(label)}; d.staging = [{{ lat: d.lkp.lat, lng: d.lkp.lng, label: "1. OUTSIDE OF HOME", type: "officer" }}];
+          const t = TEXT.replace(/^Last Known Position:.*$/m, {json.dumps("Last Known Position: " + blank)} + {json.dumps(home)})
+            .replace(/^1\\. [^]*?\\n---/m, "1. OUTSIDE OF HOME — Officer-designated staging location.\\n---").replace(/^Staging Area for Resources:.*$/m, "Staging Area for Resources: OUTSIDE OF HOME");
+          await open({{ text: t, data: d }}); const before = card(); {run}""")
+
+    BLANKS = ["", "[not recorded]", "Not recorded", "UNKNOWN", "n/a", "[Not Recorded]"]
+
+    @pytest.mark.parametrize("blank", BLANKS)
+    def test_the_home_address_is_offered(self, blank):
+        r = self._run(blank, "\nResidence Address: 12 Example Way, San Jose, CA", "LKP — " + blank,
+                      'use(); return { before, slack: state().slack, line: state().line, log: state().log };')
+        assert "The home address is 12 Example Way, San Jose, CA" in r["before"] and "Use the home address" in r["before"]
+        assert r["slack"] == r["line"] == "12 Example Way, San Jose, CA"
+        assert "using the home address" in r["log"][0]
+
+    @pytest.mark.parametrize("blank", BLANKS)
+    @pytest.mark.parametrize("home", ["", "\nResidence Address: Not recorded", "\nResidence Address: [not recorded]"])
+    def test_with_no_address_at_all_none_is_offered(self, blank, home):
+        r = self._run(blank, home, "LKP — " + blank, 'return { before, use: !!document.getElementById("smap-use"), slack: state().slack };')
+        assert "Use the" not in r["before"] and r["use"] is False and r["slack"] == "OUTSIDE OF HOME"
+        assert "No street number" in r["before"]
+
+    def test_a_real_lkp_still_wins_over_the_home(self):
+        r = self._run("200 E Santa Clara St, San Jose, CA", "\nResidence Address: 12 Example Way, San Jose, CA", "LKP — x",
+                      'use(); return { before, slack: state().slack, log: state().log };')
+        assert "Use the LKP address" in r["before"] and r["slack"] == "200 E Santa Clara St, San Jose, CA" and "using the LKP address" in r["log"][0]
+
+
 class TestStagingMapFailsSoft:
     def test_without_the_map_library_the_list_still_sets_staging(self):
         r = _page("""await open({ map: false }); const cls = document.getElementById("smap").classList.contains("smap-nomap");
@@ -967,6 +1002,34 @@ class TestStagingMapFailsSoft:
         r = _page("""await open(); Object.defineProperty(_rawMapData, "lkp", { get() { throw new Error("boom"); } });
           _smapReset(); return _smap.on;""")
         assert r is False
+
+    def test_the_keyless_maps_open_when_the_app_does_not_answer(self):
+        r = _page("""let asked = null; const real = AbortSignal.timeout.bind(AbortSignal); AbortSignal.timeout = (ms) => { asked = ms; return real(20); };
+          reply = () => new Promise(() => {}); const done = await Promise.race([open().then(() => true), sleep(1500).then(() => false)]);
+          return [done, asked, mapLog.layers.filter((l) => l.shown).length, document.getElementById("smap").classList.contains("smap-nomap")];""")
+        assert r[0] is True and 2000 <= r[1] <= 10000 and r[2] >= 1 and r[3] is False
+
+    # Leaving the summary box fires "change" between the press and the release.
+    PRESS = """await open(); const box = document.getElementById("smap"), $ = (id) => document.getElementById(id);
+      const edit = (a, b) => { ta().value = ta().value.replace(a, b); return ta().fire("change"); };
+      const release = async () => { (document.on.mouseup || []).forEach((f) => f({})); await sleep(5); };"""
+
+    def test_the_first_click_after_typing_in_the_summary_counts(self):
+        r = _page(self.PRESS + """pick("rec-3"); const b = $("smap-use"), row = rows()[1], pins = mapLog.group.pins[1];
+          await box.fire("mousedown"); await edit("Agency: TEST", "Agency: FIXED PD");
+          const kept = [$("smap-use") === b, rows()[1] === row, mapLog.group.pins[1] === pins]; b.click(); await release();
+          return { kept, slack: state().slack, fixed: ta().value.includes("Agency: FIXED PD") };""")
+        assert r == {"kept": [True, True, True], "slack": "Example Park, San Jose", "fixed": True}
+
+    def test_an_edit_made_before_the_click_is_still_drawn_after_it(self):
+        r = _page(self.PRESS + """pick("rec-3"); await box.fire("mousedown"); await edit("2. 55 N 7th St", "2. 1 Other Rd"); await release();
+          const after = rows()[1].textContent; await edit("2. 1 Other Rd", "2. 9 Last Rd"); return [after, rows()[1].textContent];""")
+        assert "1 Other Rd" in r[0] and "9 Last Rd" in r[1]
+
+    def test_a_place_typed_over_just_before_the_click_is_not_used_at_its_old_position(self):
+        r = _page(self.PRESS + """pick("rec-2"); const b = $("smap-use"); await box.fire("mousedown"); await edit("2. 55 N 7th St", "2. 1 Other Rd");
+          b.click(); await release(); return [state().slack, _dispatcherStagingOverride, card()];""")
+        assert r[0] == "260 E Santa Clara St, San Jose" and r[1] is None and "Find on the map" in r[2]
 
     BOTH = """console.warn = () => {}; reply = () => ({ body: { streets_url: "https://streets.example/{z}/{y}/{x}?token=k",
         aerial_url: "https://esri.example/{z}/{y}/{x}?token=k" } });
@@ -1162,7 +1225,7 @@ window.addEventListener = () => {};
 const location = window.location, requestAnimationFrame = (f) => setTimeout(f, 0);
 const alerts = [], alert = (m) => alerts.push(m), opened = [];
 window.open = (u) => { opened.push(u); return { closed: false, close() { this.closed = true; }, document, location: { set href(v) { opened.push(v); } } }; };
-const google = { accounts: { id: {}, oauth2: { initTokenClient: (o) => ({ requestAccessToken: () => held("token", () => o.callback({ access_token: "made-up" })) }) } } };
+const google = { accounts: { id: { disableAutoSelect() {} }, oauth2: { initTokenClient: (o) => ({ requestAccessToken: () => held("token", () => o.callback({ access_token: "made-up" })) }) } } };
 console.error = console.warn = console.info = () => {};
 // An answer whose path is in `hold` waits for release(); "<path> body" holds
 // only the body, after the status has arrived.
@@ -1313,13 +1376,38 @@ class TestClearAndStartOver:
         assert r["after"] == r["before"]
 
     @pytest.mark.parametrize("name,says", [
-        ("Send", "The callout you cleared was sent"), ("Send that fails", "The callout you cleared was NOT sent"),
-        ("follow-up, no network", "The follow-up for the callout you cleared was not sent"),
-        ("follow-up that fails", "The follow-up for the callout you cleared was not sent")])
+        ("Send", "The callout you cleared was sent"), ("Send that fails", "The callout you cleared may have been sent"),
+        ("follow-up", "The follow-up for the callout you cleared was sent."),
+        ("follow-up, no network", "The follow-up for the callout you cleared may have been sent"),
+        ("follow-up that fails", "The follow-up for the callout you cleared may have been sent")])
     def test_the_dispatcher_still_hears_what_happened_to_a_cleared_callout(self, name, says):
         path, start, setup = self.RUNNING[name]
         r = _whole_page(f"""{setup} await load(); hold.add("{path}"); {start} await press("clear-btn"); await release(); return alerts;""")
         assert len(r) == 1 and r[0].startswith(says)
+
+    @pytest.mark.parametrize("path,start,what", [
+        ("/send-notification", "await send();", "The callout you cleared"),
+        ("/send-followup-notification", "await send(); await followup();", "The follow-up for the callout you cleared")])
+    @pytest.mark.parametrize("answer,sure", [
+        ("status: 400, body: { detail: 'Missing title or body' }", True), ("status: 401, body: {}", True), ("status: 422, body: { detail: [] }", True),
+        ("status: 429, body: { detail: 'Too many' }", True), ("status: 503, body: { detail: 'Service temporarily unavailable' }", True),
+        ("drop: true", False), ("status: 409, body: { detail: 'Dispatch already in progress' }", False), ("status: 500, body: {}", False),
+        ("status: 502, body: {}", False), ("status: 503, body: {}", False), ("status: 504, body: {}", False)])
+    def test_not_sent_is_said_only_when_the_app_refused(self, path, start, what, answer, sure):
+        """A lost answer or a crash can come after Everbridge has paged the team.
+        "Not sent" would then make the dispatcher page everyone twice."""
+        first, last = start.rsplit("await ", 1)
+        r = _whole_page(f"""await load(); {first} answers["{path}"] = {{ {answer} }}; hold.add("{path}"); await {last}
+          await press("clear-btn"); await release(); return alerts;""")
+        double_click = "409" in answer and path == "/send-notification"   # has its own message, from before Clear was a case
+        assert len(r) == 1 and r[0].startswith("Dispatch already in progress" if double_click else what)
+        assert ("not sent" in r[0].lower()) is sure and ("check Everbridge" in r[0]) is not sure
+
+    def test_signing_out_during_an_extract_leaves_a_page_that_works(self):
+        r = _whole_page("""hold.add("/ocr"); await load(); const waited = waiting.length; el("file-input").value = "made-up.pdf"; await press("sign-out-btn");
+          const now = left(); await release(); const late = left(), file = [selectedFile, el("file-input").value]; idToken = "t";
+          answers["/ocr"] = { body: { text: SECOND, map_data: OTHER } }; await load(); return { waited, now, late, file, text: ta().value.includes("TEST SECOND") };""")
+        assert r == {"waited": 1, "now": {}, "late": {}, "file": [None, ""], "text": True}
 
     def test_a_cleared_send_stopped_by_the_city_check_says_so(self):
         r = _whole_page("""answers["/send-notification"] = { status: 422, body: { detail: { code: "stale_locality", message: "m" } } };

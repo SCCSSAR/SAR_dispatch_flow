@@ -3292,11 +3292,23 @@
   // the "fell back" half; navigability is tested DIRECTLY on the text.
   function _overrideLkpAddress() {
     const ta = document.getElementById("result-text");
-    const m = ta && ta.value.match(/^Last Known Position:\s*(.+)$/m);
-    if (m && m[1].trim()) return m[1].trim();
+    // A blank field is written as a placeholder, and responders' phones would
+    // search for "[not recorded]".
+    const real = (v) => {
+      const t = String(v || "").trim();
+      return t && !/^(?:\[.*\]|not recorded|unknown|n\/a|none)$/i.test(t) ? t : null;
+    };
+    const line = (name) => {
+      const m = ta && ta.value.match(new RegExp(`^${name}:[ \\t]*(.+)$`, "m"));
+      return m ? real(m[1]) : null;
+    };
     // Fallback to the label the backend attached to the LKP marker.
     const lbl = _rawMapData && _rawMapData.lkp && _rawMapData.lkp.label;
-    return lbl ? String(lbl).replace(/^LKP\s*[—-]\s*/, "").trim() : null;
+    const lkp = line("Last Known Position") || real(String(lbl || "").replace(/^LKP\s*[—-]\s*/, ""));
+    if (lkp) return { address: lkp, whose: "LKP" };
+    // With no LKP on the form the backend puts the LKP marker on the home.
+    const home = line("Residence Address");
+    return home ? { address: home, whose: "home" } : null;
   }
 
   function _overrideSitsOnLkp(rec) {
@@ -3357,13 +3369,13 @@
     const lkpAddr = _overrideLkpAddress();
     if (lkpAddr && _overrideNeedsLkpSubstitution(rec)) {
       substitutedFrom = rec.text;
-      address = lkpAddr;
+      address = lkpAddr.address;
     }
     _overrideCommit(
       { address, lat: rec.lat, lng: rec.lng },
       null,
       "recommendation",
-      { text: rec.text, lat: rec.lat, lng: rec.lng, n: rec.n, substitutedFrom },
+      { text: rec.text, lat: rec.lat, lng: rec.lng, n: rec.n, substitutedFrom, whose: lkpAddr && lkpAddr.whose },
     );
   }
 
@@ -3621,7 +3633,7 @@
     // unnavigable — the 2026-08-08 entry made that claim about a house-numbered
     // street address.
     const _subNote = (source && source.substitutedFrom)
-      ? ` (officer text "${_truncateOnWord(source.substitutedFrom, 80)}" did not resolve to an address; using the LKP address)`
+      ? ` (officer text "${_truncateOnWord(source.substitutedFrom, 80)}" did not resolve to an address; using the ${source.whose} address)`
       : "";
     const _entries = [
       `Staging override applied via ${modeLabel}: `
@@ -4176,7 +4188,7 @@
       const swap = _smapHasPos(rec) && _overrideNeedsLkpSubstitution(rec) && _overrideLkpAddress();
       return Object.assign(rec, _smapDescribe(r.text), {
         id: `rec-${r.n}`, kind: officer ? "officer" : "rec", badge: String(r.n),
-        address: swap || r.text, swapped: !!swap,
+        address: swap ? swap.address : r.text, swapped: !!swap, whose: swap ? swap.whose : "",
       });
     });
   }
@@ -4506,7 +4518,7 @@
           "This place is not on the map, so CalTopo will not mark it. Select Find on the map, or choose another place."));
       } else if (cur.asWritten) {
         text.append(_smapNode("span", "is-warn",
-          "These words are not an address. Select Use the LKP address, or choose another place."));
+          `These words are not an address. Select Use the ${cur.whose} address, or choose another place.`));
       }
     } else {
       text.append(_smapNode("b", "", "No staging yet."), _smapTap(" Search, or tap a spot on the map.", " Search for a place."));
@@ -4597,10 +4609,10 @@
     if (p.asWritten) {
       out.push(_smapNode("p", "is-warn",
         "These words are not an address, and responders' phones will search for them as written. " +
-        `The LKP's address is ${p.lkpAddress}`));
+        `The ${p.whose} address is ${p.lkpAddress}`));
     } else if (p.swapped) {
       out.push(_smapNode("p", "is-warn",
-        `The officer's words are not an address, so responders get the LKP's address: ${p.address}`));
+        `The officer's words are not an address, so responders get the ${p.whose} address: ${p.address}`));
     } else if (!_smapIsExact(_smapLinkText(p.address))) {
       out.push(_smapNode("p", "is-warn",
         `No street number. Responders' phones search for "${_smapLinkText(p.address)}", so open Google Maps to check where that leads.`));
@@ -4611,11 +4623,12 @@
     if (p.inUse) acts.append(_smapNode("span", "smap-inuse", "Staging now"));
     if (_smapHasPos(p) && (!p.inUse || p.asWritten)) {
       const use = _smapNode("button", "smap-btn is-primary",
-        p.asWritten ? "Use the LKP address" : "Use this staging");
+        p.asWritten ? `Use the ${p.whose} address` : "Use this staging");
       use.type = "button";
       use.id = "smap-use";
       use.disabled = _overrideLocked;
-      use.addEventListener("click", () => _smapUse(p));
+      // Looked up again: the summary may have been edited since this was drawn.
+      use.addEventListener("click", () => _smapUse(_smapPlaces().find((x) => x.id === p.id)));
       acts.append(use);
     } else if (!_smapHasPos(p)) {
       const find = _smapNode("button", "smap-btn is-primary", "Find on the map");
@@ -4965,11 +4978,15 @@
     return _smap.libPromise;
   }
 
+  const _SMAP_CONFIG_MS = 5000;
   async function _smapConfig() {
     if (!idToken) return {};
     try {
       const resp = await fetch(`${BACKEND_URL}/map-config`, {
         headers: { "Authorization": `Bearer ${idToken}`, "X-OIDC-Nonce": _oidcNonce },
+        // The app can be busy with another form for 20 seconds. The maps that
+        // need no key are better than a blank box.
+        signal: AbortSignal.timeout ? AbortSignal.timeout(_SMAP_CONFIG_MS) : undefined,
       });
       return resp.ok ? await resp.json() : {};
     } catch (_) { return {}; }
@@ -5127,7 +5144,18 @@
     _smapEl("smap-area").addEventListener("click", _smapSearchArea);
     _smapEl("smap-expand").addEventListener("click", () =>
       _smapFull(!_smapEl("smap").classList.contains("smap-full")));
-    _smapEl("result-text").addEventListener("change", _smapRefresh);
+    // Leaving the summary box fires "change" between the press and the release of
+    // the click that left it. Redrawing then replaces the button under the mouse,
+    // and the click is lost, so the redraw waits for the release.
+    let pressed = false, owed = false;
+    _smapEl("smap").addEventListener("mousedown", () => { pressed = true; });
+    document.addEventListener("mouseup", () => setTimeout(() => {
+      pressed = false;
+      if (owed) { owed = false; _smapRefresh(); }
+    }, 0));
+    _smapEl("result-text").addEventListener("change", () => {
+      if (pressed) owed = true; else _smapRefresh();
+    });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && _smapEl("smap").classList.contains("smap-full")) _smapFull(false);
     });
@@ -5423,6 +5451,19 @@
     return null;
   }
 
+  // For a send that failed after its form was cleared. Only a refusal from the app
+  // proves nothing went out: a lost answer, a crash or a 409 (the same send is
+  // already under way) can all come after Everbridge has paged the team, and
+  // "not sent" would then have everyone paged twice. A 503 with no text of ours
+  // is Cloud Run's, not a refusal.
+  function _clearedSendMessage(what, err) {
+    const status = (err && err.status) || 0;
+    const refused = (err && err.message === 'form cleared')
+      || (status >= 400 && status < 500 && status !== 409) || (status === 503 && !!err.detail);
+    return refused ? `${what} was NOT sent.`
+      : `${what} may have been sent. The app did not get a clear answer, so check Everbridge before you send it again.`;
+  }
+
   // Both dispatch buttons pre-open a blank tab synchronously (Safari only
   // allows window.open from a user gesture, not after an await). When a gate
   // then blocks the action, the browser has already switched focus to that
@@ -5544,7 +5585,7 @@
     document.getElementById("user-info").style.display = "none";
     document.getElementById("auth-screen").style.display = "flex";
     document.getElementById("app-screen").style.display = "none";
-    clearResults();
+    clearForm();   // the file too: Extract would stay off with it still selected
   });
 
   // ---------------------------------------------------------------------------
@@ -5847,7 +5888,9 @@
     }
   });
 
-  document.getElementById("clear-btn").addEventListener("click", () => {
+  document.getElementById("clear-btn").addEventListener("click", clearForm);
+
+  function clearForm() {
     selectedFile = null;
     fileInput.value = "";
     preview.style.display = "none";
@@ -5857,7 +5900,7 @@
     submitBtn.disabled = true;
     clearResults();
     clearStatus();
-  });
+  }
 
   function clearResults() {
     _formSeq += 1;      // an answer still on its way now belongs to no form
@@ -7027,7 +7070,7 @@
       console.error('EB+Slack send failed:', err);
       if (form !== _formSeq) {
         if (deepWin && !deepWin.closed) deepWin.close();
-        alert('The callout you cleared was NOT sent.');
+        alert(_clearedSendMessage('The callout you cleared', err));
         return;
       }
       btn.textContent = origLabel;
@@ -7284,8 +7327,8 @@
         const data = await resp.json().catch(() => ({}));
         if (form !== _formSeq) {
           const stopped = _followupStopOutcome(data.original_page);
-          if (!resp.ok) alert("The follow-up for the callout you cleared was not sent.");
-          else if (stopped && !stopped.ok) alert(stopped.note.trim());
+          if (!resp.ok) alert(_clearedSendMessage("The follow-up for the callout you cleared", _httpError(resp, data)));
+          else alert("The follow-up for the callout you cleared was sent." + (stopped ? stopped.note : ""));
           return;
         }
         if (!resp.ok) {
@@ -7341,7 +7384,7 @@
       } catch (err) {
         console.error("Follow-up send failed:", err);
         if (form !== _formSeq) {
-          alert("The follow-up for the callout you cleared was not sent.");
+          alert(_clearedSendMessage("The follow-up for the callout you cleared", err));
           return;
         }
         _followupShowStatus(
