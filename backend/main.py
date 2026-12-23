@@ -3158,7 +3158,14 @@ def _geoapify_display_name(props: dict) -> str:
     Empty / missing → "" (the caller drops nameless features). Confirmed live on the
     2026-07-18 soak: a Union "76" station near a San Jose LKP raised AttributeError
     in the parse loop and silently failed the whole Geoapify lookup, falling back to
-    Overpass (DEVTEST7)."""
+    Overpass (DEVTEST7).
+
+    OSM tags a place that has no name `name:absent=yes`, and Geoapify serves that
+    "yes" as the name, so "yes, Aptos" was offered as a park (2026-12-22). Read
+    OSM's own `name` there, which is normally missing."""
+    raw = (props.get("datasource") or {}).get("raw") or {}
+    if raw.get("name:absent"):
+        return str(raw.get("name") or "")
     return str(props.get("name") or props.get("address_line1") or "")
 
 
