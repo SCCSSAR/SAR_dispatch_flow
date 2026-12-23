@@ -1141,7 +1141,7 @@ class TestExtractAgain:
         """Extract can be pressed again without Clear & Start Over."""
         a = _HTML.index("      // /ocr now returns JSON:")
         b = _HTML.index('      document.getElementById("results-card").style.display = "block";', a)
-        r = _page("""const _ebApplyOceanToSummary = (t) => t; await open(); pick("rec-2"); use();
+        r = _page("""const _ebApplyOceanToSummary = (t) => t, _formSeq = 0, form = 0; await open(); pick("rec-2"); use();
           const NEW = TEXT.replace("260 E Santa Clara St", "777 New Form St").replace("260 E Santa Clara St", "777 New Form St");
           const resp = { json: async () => ({ text: NEW, map_data: DATA() }) };
           await (async () => {""" + _HTML[a:b] + """})(); await _smapShow();
@@ -1149,6 +1149,278 @@ class TestExtractAgain:
           return { first: p[0].title + "|" + p[0].address, used: p[0].inUse, back: ta().value === NEW, blocked: _stagingGuardBlocks() };""")
         assert "777 New Form St" in r["first"] and r["used"] is True
         assert r["back"] is True and r["blocked"] is False
+
+
+# --------------------------------------------------------------------------
+# Clear & Start Over: the whole page script, with the real buttons
+# --------------------------------------------------------------------------
+
+_WHOLE = r"""
+class HTMLTextAreaElement { get value() { return this._v || ""; } set value(v) { this._v = v; } }
+window.location = { origin: "", protocol: "https:", search: "" };
+window.addEventListener = () => {};
+const location = window.location, requestAnimationFrame = (f) => setTimeout(f, 0);
+const alerts = [], alert = (m) => alerts.push(m), opened = [];
+window.open = (u) => { opened.push(u); return { closed: false, close() { this.closed = true; }, document, location: { set href(v) { opened.push(v); } } }; };
+const google = { accounts: { id: {}, oauth2: { initTokenClient: (o) => ({ requestAccessToken: () => held("token", () => o.callback({ access_token: "made-up" })) }) } } };
+console.error = console.warn = console.info = () => {};
+// An answer whose path is in `hold` waits for release(); "<path> body" holds
+// only the body, after the status has arrived.
+const calls = [], hold = new Set(), waiting = [], answers = {};
+const held = (path, f) => hold.has(path) ? waiting.push(f) : f();
+const release = async () => { hold.clear(); waiting.splice(0).forEach((f) => f()); await sleep(25); };
+const fetch = (url, opt = {}) => new Promise((done, fail) => {
+  const path = url.replace(/(status|notification)\/.*/, "$1"), nth = calls.filter((c) => c.path === path).length;
+  calls.push({ path, url, body: typeof opt.body === "string" ? JSON.parse(opt.body) : null });
+  const a = answers[path] || { body: {} }, r = Array.isArray(a) ? a[Math.min(nth, a.length - 1)] : a, code = r.status || 200;
+  held(path, () => r.drop ? fail(new Error("no network")) : done({ ok: code < 400, status: code, headers: { get: () => null },
+    json: () => new Promise((give) => held(path + " body", () => give(r.body))), text: async () => JSON.stringify(r.body) }));
+});
+"""
+
+_CLEAR = r"""
+const el = (id) => document.getElementById(id), press = (id) => { el(id).fire("click"); return sleep(25); };
+const FIRST = TEXT.replace("Agency: TEST", "Agency: FIRSTAGENCY\nMissing Person: Firstname, Test\nDOB: 1/1/1950 (76 years old)");
+const OTHER = { event_name: "2026-12-22 TEST SECOND", lkp: { lat: 37.40, lng: -121.90, label: "LKP" }, residence: null, rings: [],
+  staging: [{ lat: 37.401, lng: -121.901, label: "1. 1 Second St", type: "alt" }, { lat: 37.402, lng: -121.902, label: "2. 2 Second St", type: "alt" }] };
+const SECOND = ["Event Name: 2026-12-22 TEST SECOND", "Agency: TEST", "Last Known Position: 9 Second Ave, Milpitas, CA", "Staging Area for Resources: 1 Second St, Milpitas",
+  "CalTopo Map ID:", "---", "Staging Area Recommendations:", "1. 1 Second St, Milpitas — Shop.", "2. 2 Second St, Milpitas — Shop.", "---", "Event Log:", "2026-12-22 09:00 - Request received", "---", ""].join("\n");
+el("followup-send-btn").textContent = "Send Follow-Up";   // as in the markup
+Object.assign(answers, {
+  "/ocr": [{ body: { text: FIRST, map_data: DATA() } }, { body: { text: SECOND, map_data: OTHER } }],
+  "/apply-staging-override": { body: { primary: { address: "500 Firstchoice St, San Jose, CA", lat: 37.335, lng: -121.88 }, nearby: [], resolved_locality: "San Jose", search_radius_m: 300 } },
+  "/create-map": [{ body: { map_url: "https://caltopo.com/m/FIRSTMAP" } }, { body: { map_url: "https://caltopo.com/m/SECOND" } }],
+  "/create-doc": [{ body: { doc_url: "https://docs.google.com/document/d/FIRSTDOC" } }, { body: { doc_url: "https://docs.google.com/document/d/SECOND" } }],
+  "/send-notification": [["first-event", 1], ["second-event", 2]].map(([id, n]) => ({ body: { action: "send_live", event_id: id, d4h_activity_id: n, slack_status: "done",
+    slack_channel_id: "C", deep_link_url: "https://manager.everbridge.net/" + id, d4h_event_log: ["2026-12-22 09:01 - sent for " + id] } })),
+  "/dispatch-status": { body: { d4h_status: "done", d4h_event_log: ["2026-12-22 09:01 - sent", "2026-12-22 09:02 - D4H incident created for first-event"] } },
+  "/incident-status": { body: { status: "stopped_idle", manual_confirm_offered: true } },
+  "/send-followup-notification": { body: { recipient_count: 3 } },
+});
+answers["/send-followup"] = answers["/send-followup-notification"];
+const load = async () => { setFile(new File(["x"], "made-up.pdf", { type: "application/pdf" })); await press("submit-btn"); };
+const send = async () => { _ebSelectedGroups.set("g1", "K9"); el("eb-title-input").value = "t"; el("eb-body-textarea").value = "b"; el("everbridge-slack-btn").disabled = false; await press("everbridge-slack-btn"); };
+const choose = async (id) => { pick(id); use(); await sleep(1); };
+const followup = async () => { el("followup-body-input").value = "b"; el("followup-title-input").value = "t"; await press("followup-send-btn"); };
+// Everything Clear must have emptied. Returns only what is wrong.
+const left = () => { const bad = {}, want = (n, got, exp) => { if (JSON.stringify(got) !== JSON.stringify(exp)) bad[n] = got; };
+  want("text box", ta().value, ""); want("_rawOcrText", _rawOcrText, ""); want("_rawMapData", _rawMapData, null);
+  want("override", _dispatcherStagingOverride, null); want("backup", _stagingOverrideBackup, null); want("snapshot", _stagingWrittenByTurbo, null);
+  want("found", _smap.found, []); want("list", _smap.ocr, []); want("used", _smap.used, null); want("search box", el("smap-query").value, "");
+  want("text search", [el("override-results").children.length, el("override-status").textContent, el("override-apply-btn").textContent, el("override-apply-btn").disabled, el("override-address-input").value], [0, "", "Apply Override", false, ""]);
+  want("follow-up button", el("followup-send-btn").textContent, "Send Follow-Up"); want("alerts from the page", alerts.filter((a) => !/you cleared|edited|staging/i.test(a)), []);
+  want("locked", [_overrideLocked, ta().hasAttribute("readonly")], [false, false]);
+  want("links", [_docUrl, el("incident-map-btn")._mapUrl || null, el("d4h-btn")._d4hUrl || null], [null, null, null]);
+  want("events", [_followupEventId, _manualConfirmEventId, _ebNotificationSent], [null, null, false]);
+  want("timers", [_manualConfirmPollTimer, _dispatchStatusTimer], [null, null]);
+  want("map button", [el("incident-map-btn").textContent, el("incident-map-btn").disabled, el("incident-map-btn").style.display], ["🗺 Create Incident Map", false, "none"]);
+  want("doc button", [el("gdoc-btn").textContent, el("gdoc-btn").disabled], ["📄 Google Incident Log", false]);
+  want("send button", [el("everbridge-slack-btn").textContent, el("everbridge-slack-btn").disabled], ["🔔 Everbridge + Slack + D4H", true]);
+  want("D4H button", el("d4h-btn").textContent, "📋 View in D4H");
+  want("dots", ["eb-indicator", "slack-indicator", "d4h-indicator"].map((i) => el(i).textContent), ["⚪ EB", "⚪ Slack", "⚪ D4H"]);
+  want("results", el("results-card").style.display, "none"); want("extract button", el("submit-btn").disabled, true); want("status", el("status").style.display, "none");
+  return bad; };
+"""
+
+
+def _whole_page(run):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    at = _HTML.index("  const BACKEND_URL = window.location.origin;")
+    script = _HTML[_HTML.rindex("<script>", 0, at) + len("<script>"):_HTML.index("</script>", at)]
+    ids = sorted(set(re.findall(r'\bid="([\w-]+)"', _HTML)))
+    program = "\n".join([
+        f"const _IDS = new Set({json.dumps(ids)});",
+        _DOM[:_DOM.index('const BACKEND_URL = "";')], _DOM[_DOM.index("const sleep ="):],
+        _WHOLE, script, _HELPERS, _CLEAR,
+        "(async () => { window.L = globalThis.L = fakeLeaflet(); idToken = 't'; await sleep(5); " + run + "})()"
+        ".then((r) => { console.log(JSON.stringify(r)); process.exit(0); })"
+        ".catch((e) => { console.log(String(e && e.stack)); process.exit(1); });"])
+    out = subprocess.run([node, "-e", program], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, (out.stdout + out.stderr)[-3000:]
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+class TestClearAndStartOver:
+    """Every start point the dispatcher can press Clear & Start Over from."""
+
+    IN_FORCE = {
+        "nothing chosen": "",
+        "recommendation chosen": 'await choose("rec-2");',
+        "searched address in force": 'await search("500 Firstchoice St"); use();',
+        "tapped spot in force": 'mapLog.map.handlers.click({ latlng: { wrap: () => ({ lat: 37.335, lng: -121.88 }) } }); await sleep(320); use();',
+        "hand edit blocking dispatch": 'ta().value = ta().value.replace(/^Staging Area for Resources:.*$/m, "Staging Area for Resources: 1 Else St"); await press("d4h-btn"); if (!alerts.length) throw new Error("not blocked");',
+        "edited after choosing": 'await choose("rec-2"); ta().value = ta().value.replace("Firstname", "Firstnamed");',
+        "after Create Map": 'await choose("rec-2"); await press("incident-map-btn");',
+        "after Google Doc": 'await press("gdoc-btn");',
+        "after Send": 'await choose("rec-2"); await press("incident-map-btn"); await send();',
+    }
+    # What is still waiting for its answer when Clear is pressed.
+    RUNNING = {
+        "search": ("/apply-staging-override", 'search("500 Firstchoice St"); await sleep(5);', ""),
+        "text search": ("/apply-staging-override", 'el("override-address-input").value = "500 Firstchoice St"; await press("override-apply-btn");', ""),
+        "text search that fails": ("/apply-staging-override", 'el("override-address-input").value = "500 Firstchoice St"; await press("override-apply-btn");', 'answers["/apply-staging-override"] = { status: 502, body: {} };'),
+        "extract": ("/ocr", "await load();", ""),
+        "extract that fails": ("/ocr", "await load();", 'answers["/ocr"] = { status: 502, body: {} };'),
+        "Create Map": ("/create-map", 'await press("incident-map-btn");', ""),
+        "Create Map that fails": ("/create-map", 'await press("incident-map-btn");', 'answers["/create-map"] = [{ status: 502, body: {} }, answers["/create-map"][1]];'),
+        "Google sign-in for the doc": ("token", 'await press("gdoc-btn");', ""),
+        "Google Doc": ("/create-doc", 'await press("gdoc-btn");', ""),
+        "Google Doc that fails": ("/create-doc", 'await press("gdoc-btn");', 'answers["/create-doc"] = [{ status: 500, body: {} }, answers["/create-doc"][1]];'),
+        "Send": ("/send-notification", "await send();", ""),
+        "Send that fails": ("/send-notification", "await send();", 'answers["/send-notification"] = [{ status: 500, body: {} }, answers["/send-notification"][1]];'),
+        "D4H status": ("/dispatch-status", "await send();", ""),
+        "Everbridge status": ("/incident-status", "await send();", ""),
+        "follow-up": ("/send-followup-notification", "await send(); await followup();", ""),
+        "text search, no network": ("/apply-staging-override", 'el("override-address-input").value = "500 Firstchoice St"; await press("override-apply-btn");', 'answers["/apply-staging-override"] = { drop: true };'),
+        "extract, no network": ("/ocr", "await load();", 'answers["/ocr"] = { drop: true };'),
+        "extract, slow body": ("/ocr body", "await load();", ""),
+        "D4H status, slow body": ("/dispatch-status body", "await send();", ""),
+        "Everbridge status, slow body": ("/incident-status body", "await send();", ""),
+        "follow-up, no network": ("/send-followup-notification", "await send(); await followup();", 'answers["/send-followup-notification"] = { drop: true };'),
+        "follow-up that fails": ("/send-followup-notification", "await send(); await followup();", 'answers["/send-followup-notification"] = { status: 500, body: {} };'),
+    }
+
+    @pytest.mark.parametrize("name", IN_FORCE)
+    def test_clear_empties_everything(self, name):
+        r = _whole_page("await load(); " + self.IN_FORCE[name] + """
+          if (!ta().value.includes("FIRSTAGENCY")) throw new Error("the first form never loaded");
+          await press("clear-btn"); return left();""")
+        assert r == {}
+
+    @pytest.mark.parametrize("name", RUNNING)
+    def test_a_late_answer_adds_nothing(self, name):
+        path, start, setup = self.RUNNING[name]
+        r = _whole_page(f"""{setup} {'' if path.startswith('/ocr') else 'await load();'} hold.add("{path}"); {start}
+          const waited = waiting.length; await press("clear-btn"); const now = left(); await release();
+          return {{ waited, now, late: left() }};""")
+        assert r["waited"] >= 1, "nothing was running, so this proves nothing"
+        assert r["now"] == {} and r["late"] == {}
+
+    @pytest.mark.parametrize("name", RUNNING)
+    def test_a_late_answer_does_not_reach_the_next_form(self, name):
+        """The next form is already open when the first one's answer arrives."""
+        path, start, setup = self.RUNNING[name]
+        page = """const page = () => JSON.stringify([ta().value, _rawOcrText, _rawMapData, _smap.found, _smap.used, _docUrl, _followupEventId, _manualConfirmEventId, _ebNotificationSent,
+              _overrideLocked, ...["incident-map-btn", "gdoc-btn", "d4h-btn", "everbridge-slack-btn", "submit-btn", "eb-indicator", "slack-indicator", "d4h-indicator", "status-text", "followup-send-btn", "override-results", "override-status", "override-apply-btn", "smap-status"]
+              .map((i) => [i, el(i).textContent, el(i).disabled, el(i)._mapUrl || el(i)._d4hUrl || null]), el("followup-status").style.display]);"""
+        r = _whole_page(f"""{page} {setup} {'' if path.startswith('/ocr') else 'await load();'} hold.add("{path}"); {start}
+          const waited = waiting.length; hold.clear(); answers["/ocr"] = {{ body: {{ text: SECOND, map_data: OTHER }} }};
+          await press("clear-btn"); await load(); const before = page(); await release();
+          return {{ waited, before, after: page() }};""")
+        assert r["waited"] >= 1 and "TEST SECOND" in r["before"]
+        assert r["after"] == r["before"]
+
+    @pytest.mark.parametrize("name,says", [
+        ("Send", "The callout you cleared was sent"), ("Send that fails", "The callout you cleared was NOT sent"),
+        ("follow-up, no network", "The follow-up for the callout you cleared was not sent"),
+        ("follow-up that fails", "The follow-up for the callout you cleared was not sent")])
+    def test_the_dispatcher_still_hears_what_happened_to_a_cleared_callout(self, name, says):
+        path, start, setup = self.RUNNING[name]
+        r = _whole_page(f"""{setup} await load(); hold.add("{path}"); {start} await press("clear-btn"); await release(); return alerts;""")
+        assert len(r) == 1 and r[0].startswith(says)
+
+    def test_a_cleared_send_stopped_by_the_city_check_says_so(self):
+        r = _whole_page("""answers["/send-notification"] = { status: 422, body: { detail: { code: "stale_locality", message: "m" } } };
+          await load(); hold.add("/send-notification"); await send(); await press("clear-btn"); await release(); return alerts;""")
+        assert len(r) == 1 and r[0].startswith("The callout you cleared was NOT sent")
+
+    def test_a_cleared_draft_is_not_called_sent(self):
+        r = _whole_page("""answers["/send-notification"] = { body: { action: "draft", event_id: "first-event", deep_link_url: "https://manager.everbridge.net/first" } };
+          await load(); hold.add("/send-notification"); await send(); await press("clear-btn"); await release(); return { alerts, opened };""")
+        assert len(r["alerts"]) == 1 and "draft" in r["alerts"][0] and "was sent" not in r["alerts"][0]
+        assert r["opened"][-1] == "https://manager.everbridge.net/first"
+
+    @pytest.mark.parametrize("path,button,extra", [
+        ("/create-map", "incident-map-btn", "stale_locality_map"), ("/send-notification", "everbridge-slack-btn", "stale_locality")])
+    def test_yes_to_the_city_question_of_a_cleared_form_does_nothing(self, path, button, extra):
+        r = _whole_page(f"""answers["{path}"] = {{ status: 422, body: {{ detail: {{ code: "{extra}", message: "m" }} }} }}; await load();
+          let yes; _staleLocalityConfirm = () => new Promise((d) => {{ yes = d; }});
+          _ebSelectedGroups.set("g1", "K9"); el("{button}").disabled = false; await press("{button}"); await press("clear-btn"); yes(true); await sleep(25);
+          return {{ sent: calls.filter((c) => c.path === "{path}").length, left: left() }};""")
+        assert r == {"sent": 1, "left": {}}
+
+    @pytest.mark.parametrize("path,status,timer", [
+        ("/incident-status", 404, "_manualConfirmPollTimer"), ("/incident-status", 401, "_manualConfirmPollTimer"),
+        ("/dispatch-status", 401, "_dispatchStatusTimer")])
+    def test_a_late_status_does_not_stop_the_next_callouts_timer(self, path, status, timer):
+        r = _whole_page(f"""const good = answers["{path}"]; answers["/incident-status"] = {{ body: {{ status: "active" }} }};
+          answers["{path}"] = {{ status: {status}, body: {{}} }}; await load(); hold.add("{path}"); await send(); const waited = waiting.length; hold.clear();
+          await press("clear-btn"); answers["{path}"] = "{path}" === "/incident-status" ? {{ body: {{ status: "active" }} }} : good;
+          await load(); await send(); const before = {timer} !== null; await release(); return {{ waited, before, after: {timer} !== null }};""")
+        assert r["waited"] >= 1 and r["before"] is True and r["after"] is True
+
+    def test_a_late_search_does_not_unlock_the_next_forms_search_button(self):
+        r = _whole_page("""const find = () => { el("override-address-input").value = "500 Firstchoice St"; return press("override-apply-btn"); };
+          await load(); hold.add("/apply-staging-override"); await find(); const first = waiting.splice(0); await press("clear-btn"); await load(); await find();
+          first.forEach((f) => f()); await sleep(25); return [first.length, waiting.length, el("override-apply-btn").disabled];""")
+        assert r == [1, 1, True]
+
+    def test_the_seconds_counter_of_a_cleared_doc_stops(self):
+        r = _whole_page("""await load(); hold.add("/create-doc"); await press("gdoc-btn"); await press("clear-btn"); await sleep(1100); return left();""")
+        assert r == {}
+
+    def test_a_doc_made_for_a_cleared_form_still_opens(self):
+        r = _whole_page("""await load(); hold.add("/create-doc"); await press("gdoc-btn"); await press("clear-btn"); await release(); return { opened, alerts };""")
+        assert r["opened"][-1].endswith("/FIRSTDOC") and r["alerts"] == []
+
+    def test_a_map_made_for_a_cleared_form_still_opens(self):
+        """It exists in CalTopo and only a person can delete it."""
+        r = _whole_page("""await load(); hold.add("/create-map"); await press("incident-map-btn"); await press("clear-btn"); await release(); return { opened, alerts };""")
+        assert r["opened"][-1] == "https://caltopo.com/m/FIRSTMAP" and r["alerts"] == []
+
+    def test_a_half_made_map_for_a_cleared_form_is_still_named(self):
+        r = _whole_page("""answers["/create-map"] = { status: 502, body: { detail: "Map half made (orphan map id: ABC12)" } };
+          await load(); hold.add("/create-map"); await press("incident-map-btn"); await press("clear-btn"); await release(); return alerts;""")
+        assert len(r) == 1 and "orphan map id: ABC12" in r[0]
+
+    def test_the_waiting_messages_stop_when_the_form_is_cleared(self):
+        r = _whole_page("""const timed = [], real = globalThis.setTimeout; globalThis.setTimeout = (f, ms, ...a) => ms >= 14000 ? timed.push(f) : real(f, ms, ...a);
+          hold.add("/ocr"); await load(); await press("clear-btn"); timed.forEach((f) => f()); return { timed: timed.length, shown: el("status").style.display };""")
+        assert r["timed"] >= 5 and r["shown"] == "none"
+
+    def test_a_doc_is_not_made_from_a_cleared_form(self):
+        r = _whole_page("""await load(); hold.add("token"); await press("gdoc-btn"); await press("clear-btn"); await release();
+          return calls.filter((c) => c.path === "/create-doc").length;""")
+        assert r == 0
+
+    @pytest.mark.parametrize("path,button,extra", [
+        ("/create-map", "incident-map-btn", "stale_locality_map"), ("/send-notification", "everbridge-slack-btn", "stale_locality")])
+    def test_a_late_city_question_is_not_asked(self, path, button, extra):
+        """ "Go ahead anyway" would then act on a form that is gone."""
+        r = _whole_page(f"""answers["{path}"] = {{ status: 422, body: {{ detail: {{ code: "{extra}", message: "m" }} }} }}; await load(); hold.add("{path}");
+          const asked = []; _staleLocalityConfirm = async (m) => {{ asked.push(m); return true; }};
+          _ebSelectedGroups.set("g1", "K9"); el("{button}").disabled = false; await press("{button}"); await press("clear-btn"); await release();
+          return {{ asked, sent: calls.filter((c) => c.path === "{path}").length, left: left() }};""")
+        assert r == {"asked": [], "sent": 1, "left": {}}
+
+    def test_the_first_form_still_works_when_nothing_was_cleared(self):
+        """The new checks must not swallow an answer that is wanted."""
+        r = _whole_page("""await load(); await choose("rec-2"); await press("gdoc-btn"); await press("incident-map-btn"); await send(); await followup();
+          return { doc: _docUrl, map: el("incident-map-btn")._mapUrl, d4h: el("d4h-btn")._d4hUrl, sent: _ebNotificationSent, dots: el("d4h-indicator").textContent,
+            text: ta().value, note: el("followup-status").textContent };""")
+        assert r["doc"].endswith("FIRSTDOC") and r["map"].endswith("FIRSTMAP") and r["d4h"].endswith("/1") and r["sent"] is True
+        assert r["dots"] == "🟢 D4H" and "Follow-up sent to 3" in r["note"]
+        for line in ("FIRSTDOC", "FIRSTMAP", "sent for first-event", "D4H incident created for first-event", "Follow-up notification sent"):
+            assert line in r["text"]
+
+    @pytest.mark.parametrize("name", IN_FORCE)
+    def test_the_second_incident_carries_nothing_of_the_first(self, name):
+        r = _whole_page("await load(); " + self.IN_FORCE[name] + """
+          await press("clear-btn"); const from = calls.length; answers["/ocr"] = { body: { text: SECOND, map_data: OTHER } };
+          const next = (p) => { const a = answers[p]; answers[p] = a[a.length - 1]; }; ["/create-map", "/create-doc", "/send-notification"].forEach(next);
+          answers["/dispatch-status"] = { body: { d4h_status: "done", d4h_event_log: [] } };
+          await load(); await choose("rec-2"); await press("gdoc-btn"); await press("incident-map-btn"); await send(); await followup();
+          return { calls: calls.slice(from), text: ta().value };""")
+        by = {c["path"]: c for c in r["calls"]}
+        assert by["/send-notification"]["body"]["staging_address"] == "2 Second St, Milpitas"
+        assert by["/create-map"]["body"]["map_data"]["staging"][0]["lat"] == 37.402
+        assert by["/send-notification"]["body"]["caltopo_url"].endswith("/SECOND")
+        assert by["/send-followup-notification"]["url"].endswith("/second-event")
+        said = json.dumps(r, ensure_ascii=False)
+        for word in ("FIRST", "Firstname", "Firstchoice", "first-event", "Santa Clara", "7th St", "Example"):
+            assert word not in said, word
 
 
 class TestStagingMapPageWiring:

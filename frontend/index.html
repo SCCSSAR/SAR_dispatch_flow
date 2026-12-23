@@ -2464,6 +2464,10 @@
       clearInterval(_manualConfirmPollTimer);
       _manualConfirmPollTimer = null;
     }
+    if (typeof _dispatchStatusTimer !== "undefined" && _dispatchStatusTimer !== null) {
+      clearInterval(_dispatchStatusTimer);
+      _dispatchStatusTimer = null;
+    }
     if (typeof _manualConfirmEventId !== "undefined") {
       _manualConfirmEventId = null;
     }
@@ -3045,9 +3049,11 @@
   }
 
   function _overrideResetAll() {
-    // Full reset: revert any active override AND clear input fields AND
-    // collapse the panel. Called by clearResults() and _ebResetForNewIncident.
-    if (_dispatcherStagingOverride) _overrideRevertTextareaAndMapData();
+    // Full reset, for a new incident: drop any active override, clear the input
+    // fields and collapse the panel. Dropped, not reverted: the revert writes
+    // the old form's summary back into the box that Clear has just emptied.
+    _stagingOverrideBackup = null;
+    _dispatcherStagingOverride = null;
     _overrideResetUI();
     const ids = ["override-address-input", "override-latlng-input", "override-utm-input"];
     ids.forEach((id) => {
@@ -3712,6 +3718,7 @@
     const apply = document.getElementById("override-apply-btn");
     if (apply) { apply.disabled = true; apply.textContent = "Applying…"; }
 
+    const form = _formSeq;
     try {
       const resp = await fetch(`${BACKEND_URL}/apply-staging-override`, {
         method: "POST",
@@ -3725,10 +3732,12 @@
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({}));
         const msg = err.detail || `HTTP ${resp.status}`;
+        if (form !== _formSeq) return;
         _overrideShowStatus(msg, "is-error");
         return;
       }
       const result = await resp.json();
+      if (form !== _formSeq) return;
       const primary = Object.assign({}, result.primary, {
         event_name_streetname_suggestion: result.event_name_streetname_suggestion,
       });
@@ -3802,9 +3811,10 @@
         );
       }
     } catch (err) {
+      if (form !== _formSeq) return;
       _overrideShowStatus("Network error — check your connection and try again.", "is-error");
     } finally {
-      if (apply) { apply.disabled = _overrideLocked; apply.textContent = "Apply Override"; }
+      if (apply && form === _formSeq) { apply.disabled = _overrideLocked; apply.textContent = "Apply Override"; }
     }
   }
 
@@ -5299,6 +5309,10 @@
   let _rejectedEmail = null; // Email of most recently rejected account (for revoke on retry)
   let _rawOcrText = "";    // Extracted incident text (used by dispatch buttons)
   let _rawMapData = null;  // Structured map_data from /ocr response (used by /create-map)
+  // One more each time the form is cleared or another is chosen. A handler notes
+  // it before waiting and, if it has moved on, leaves the page alone: the answer
+  // belongs to a form that is no longer on screen.
+  let _formSeq = 0;
   let _docUrl    = null;   // Google Doc URL after successful creation (used by gdoc-btn "View" state)
 
   // ---------------------------------------------------------------------------
@@ -5681,6 +5695,7 @@
   submitBtn.addEventListener("click", async () => {
     if (!selectedFile || !idToken) return;
 
+    const form = _formSeq;
     submitBtn.disabled = true;
     document.getElementById("notify-checklist").style.display = "block";
     loadOffCallPanel();
@@ -5700,7 +5715,7 @@
       [38000, "Selecting best staging options…"],
       [48000, "Generating final report — almost done…"],
       [58000, "Still working — should be any second now…"],
-    ].map(([ms, msg]) => setTimeout(() => showStatus("info", msg, true), ms));
+    ].map(([ms, msg]) => setTimeout(() => { if (form === _formSeq) showStatus("info", msg, true); }, ms));
 
     const formData = new FormData();
     formData.append("file", selectedFile);
@@ -5712,6 +5727,7 @@
         body: formData,
       });
       statusTimers.forEach(clearTimeout);
+      if (form !== _formSeq) return;
 
       // PR-J #12: on any error path, hide the "While waiting — notify team
       // leads" checklist.  It was shown unconditionally before the fetch as
@@ -5756,6 +5772,7 @@
 
       // /ocr now returns JSON: { text: "...", map_data: {...} }
       const data = await resp.json();
+      if (form !== _formSeq) return;
       // Extract can run again without Clear. The last form's override must not
       // reach this one: "Back to original" would write the OLD summary over it.
       _stagingOverrideBackup = null;
@@ -5802,11 +5819,12 @@
 
     } catch (err) {
       statusTimers.forEach(clearTimeout);
+      if (form !== _formSeq) return;
       // PR-J #12: network error also leaves the checklist stale-visible.
       document.getElementById("notify-checklist").style.display = "none";
       showStatus("error", "Network error. Check your connection and try again.");
     } finally {
-      submitBtn.disabled = false;
+      if (form === _formSeq) submitBtn.disabled = false;
     }
   });
 
@@ -5842,6 +5860,7 @@
   });
 
   function clearResults() {
+    _formSeq += 1;      // an answer still on its way now belongs to no form
     unlockTextarea();   // Always unlock so the next form starts editable
     document.getElementById("result-text").value = "";
     document.getElementById("results-card").style.display = "none";
@@ -6264,6 +6283,7 @@
 
     const btn = document.getElementById('gdoc-btn');
     const origLabel = btn.textContent.trim();
+    const form = _formSeq;
     btn.disabled = true;
 
     // Live elapsed-seconds counter — doc creation + sharing takes 5–15 s;
@@ -6274,6 +6294,7 @@
       const t0 = Date.now();
       btn.textContent = '⏳ Creating doc… (0s)';
       _docTimer = setInterval(() => {
+        if (form !== _formSeq) { stopDocTimer(); return; }
         btn.textContent = `⏳ Creating doc… (${Math.round((Date.now() - t0) / 1000)}s)`;
       }, 1000);
     };
@@ -6308,6 +6329,7 @@
 
     try {
       const driveToken = await getDriveToken();
+      if (form !== _formSeq) return;   // cleared: the box no longer holds this form
       // Token acquired — start elapsed counter and kick off backend call.
       startDocTimer();
       const d = parseOcrResult(document.getElementById('result-text').value || _rawOcrText);
@@ -6330,6 +6352,7 @@
       }
       const { doc_url } = await resp.json();
       stopDocTimer();
+      if (form !== _formSeq) { safeOpen(doc_url); return; }   // made, so show it
       // Write URL back to textarea — replace existing line if present, else append.
       const ta = document.getElementById('result-text');
       const existing = ta.value.replace(/\nIncident Log:.*$/im, '');
@@ -6342,6 +6365,7 @@
       lockTextarea();
     } catch (err) {
       stopDocTimer();
+      if (form !== _formSeq) return;
       btn.textContent = origLabel;
       btn.disabled = false;
       // PR-J #13: log raw err for debugging, surface canned message to dispatcher
@@ -6498,6 +6522,7 @@
     // We'll redirect this window to the real URL once the fetch completes.
     const mapWin = window.open('', '_blank');
 
+    const form = _formSeq;
     btn.disabled = true;
     btn.textContent = "⏳ Creating map…";
 
@@ -6553,6 +6578,7 @@
         const rawBody = await resp.text();
         let staleDetail = {};
         try { staleDetail = (JSON.parse(rawBody) || {}).detail || {}; } catch (_) {}
+        if (form !== _formSeq) throw new Error('form cleared');   // nothing was made
 
         if (staleDetail.code === 'stale_locality_map') {
           // The blank tab already stole focus; make it say so instead of
@@ -6562,6 +6588,7 @@
             `${staleDetail.message}\n\nNo map has been created yet.`,
             'Create map anyway'
           );
+          if (form !== _formSeq) throw new Error('form cleared');
           if (!proceed) {
             _showStaleLocalityBanner(
               `⚠ Map not created — the location resolved to "${staleDetail.locality || ''}" ` +
@@ -6597,6 +6624,12 @@
 
       const result = await resp.json();
       const mapUrl = result.map_url;
+      if (form !== _formSeq) {
+        // The map exists and only a person can delete it, so still show it.
+        safeOpen(mapUrl, { window: mapWin });
+        _maybeCloseDeepLinkWindow(mapWin);
+        return;
+      }
 
       // Store URL on button so subsequent clicks just open without re-creating
       btn._mapUrl = mapUrl;
@@ -6639,8 +6672,11 @@
 
     } catch (err) {
       console.error("Incident map creation failed:", err);
-      btn.textContent = "🗺 Create Incident Map";
-      btn.disabled = false;
+      const cleared = form !== _formSeq;
+      if (!cleared) {
+        btn.textContent = "🗺 Create Incident Map";
+        btn.disabled = false;
+      }
       // Close the blank window we opened — fetch failed, nothing useful to show
       if (mapWin && !mapWin.closed) mapWin.close();
       // Batch-3 PR-H.2: surface the orphan-map detail to the dispatcher
@@ -6653,6 +6689,8 @@
       const turnedAway = _turnedAwayMessage('Map not created', err);
       if (err && err.message && err.message.indexOf("orphan map id:") !== -1) {
         alert(err.message);
+      } else if (cleared) {
+        // Nothing was made and nobody is waiting for it.
       } else if (turnedAway) {
         alert(turnedAway);
       } else {
@@ -6691,6 +6729,7 @@
     _clearStaleLocalityBanner();
     lockTextarea();
     const origLabel = btn.textContent.trim();
+    const form = _formSeq;
     btn.disabled = true;
     btn.textContent = "⏳ Sending…";
 
@@ -6804,6 +6843,7 @@
         const rawBody = await resp.text();
         let staleDetail = {};
         try { staleDetail = (JSON.parse(rawBody) || {}).detail || {}; } catch (_) {}
+        if (form !== _formSeq) throw new Error('form cleared');   // nothing was sent
 
         if (staleDetail.code === 'stale_locality') {
           // #623: in-page modal, NOT window.confirm() — an unfocused tab
@@ -6814,6 +6854,7 @@
             `${staleDetail.message}\n\nNothing has been sent yet.`,
             'Send anyway'
           );
+          if (form !== _formSeq) throw new Error('form cleared');
           if (!proceed) {
             _showStaleLocalityBanner(
               `⚠ Dispatch stopped — the ${staleDetail.where || 'message'} still says ` +
@@ -6885,6 +6926,14 @@
       // Redirect the pre-opened blank tab to the EB monitor / template URL.
       // safeOpen with opts.window enforces the host allowlist before navigation.
       if (deepWin && !deepWin.closed) safeOpen(data.deep_link_url, { window: deepWin });
+      if (form !== _formSeq) {
+        // Cleared while sending. The page is about another form now, but the
+        // callout is real and nothing on screen would say so.
+        alert(mode === 'DRAFT'
+          ? 'The callout you cleared is waiting in Everbridge as a draft. Send it or delete it there. Check Slack and D4H too.'
+          : 'The callout you cleared was sent. Check it in Everbridge, Slack and D4H.');
+        return;
+      }
 
       // Issue #375: dispatch-action telemetry routes into the Event Log
       // section as timestamped entries (not bare-appended to the textarea
@@ -6976,6 +7025,11 @@
 
     } catch (err) {
       console.error('EB+Slack send failed:', err);
+      if (form !== _formSeq) {
+        if (deepWin && !deepWin.closed) deepWin.close();
+        alert('The callout you cleared was NOT sent.');
+        return;
+      }
       btn.textContent = origLabel;
       btn.disabled    = false;
       // PR 7 — send failed; EB + Slack never reached the server
@@ -7149,6 +7203,8 @@
     const warn    = document.getElementById("followup-warn");
     const stopEl  = document.getElementById("followup-stop-original");
     if (stopEl) stopEl.checked = false;
+    const sendEl = document.getElementById("followup-send-btn");
+    if (sendEl) sendEl.textContent = "Send Follow-Up";   // may still read "Sending…"
     if (panel) {
       panel.style.display = "none";
       panel.open = false;          // next reveal starts collapsed
@@ -7207,6 +7263,7 @@
       if (b.overLimit) return;   // belt-and-braces; button is already disabled
 
       const original = btn.textContent;
+      const form = _formSeq;
       btn.disabled = true;
       btn.textContent = "Sending…";
       _followupShowStatus("Sending follow-up…", "is-info");
@@ -7225,6 +7282,12 @@
           }
         );
         const data = await resp.json().catch(() => ({}));
+        if (form !== _formSeq) {
+          const stopped = _followupStopOutcome(data.original_page);
+          if (!resp.ok) alert("The follow-up for the callout you cleared was not sent.");
+          else if (stopped && !stopped.ok) alert(stopped.note.trim());
+          return;
+        }
         if (!resp.ok) {
           _followupShowStatus(data.detail || "Follow-up failed. Nothing was sent.", "is-error");
           btn.textContent = original;
@@ -7277,6 +7340,10 @@
         _followupUpdateCounter();
       } catch (err) {
         console.error("Follow-up send failed:", err);
+        if (form !== _formSeq) {
+          alert("The follow-up for the callout you cleared was not sent.");
+          return;
+        }
         _followupShowStatus(
           "Follow-up failed to reach the server. Nothing was sent.", "is-error"
         );
@@ -7323,6 +7390,7 @@
       _manualConfirmPollTimer = null;
     }
     _manualConfirmEventId = event_id;
+    const form = _formSeq;
     const eventNameSpan = document.getElementById('manual-confirm-event-name');
     if (eventNameSpan) eventNameSpan.textContent = event_name_human || '';
 
@@ -7332,6 +7400,7 @@
         const resp = await fetch(`${BACKEND_URL}/incident-status/${encodeURIComponent(_manualConfirmEventId)}`, {
           headers: { Authorization: `Bearer ${idToken}`, "X-OIDC-Nonce": _oidcNonce },
         });
+        if (form !== _formSeq) return;   // the timer now belongs to another form
         if (resp.status === 404) {
           // Doc gone — incident closed and TTL'd while we kept polling.
           // Stop polling rather than thrash; banner stays in current state.
@@ -7352,6 +7421,7 @@
         }
         if (!resp.ok) return;   // transient — retry next cycle
         const status = await resp.json();
+        if (form !== _formSeq) return;
         const banner = document.getElementById('manual-confirm-banner');
         if (banner) {
           banner.style.display = status.manual_confirm_offered === true ? 'block' : 'none';
@@ -7413,6 +7483,7 @@
     const D4H_TERMINAL = new Set(["done", "partial", "failed"]);
     let d4hLogSeen = initialLogCount || 0;
     let slowMode   = false;
+    const form     = _formSeq;
 
     const tick = async () => {
       if (!idToken) return;
@@ -7430,6 +7501,7 @@
           `${BACKEND_URL}/dispatch-status/${encodeURIComponent(event_id)}`,
           { headers: { Authorization: `Bearer ${idToken}`, "X-OIDC-Nonce": _oidcNonce } },
         );
+        if (form !== _formSeq) return;   // the timer now belongs to another form
         if (resp.status === 401 || resp.status === 403) {
           // Auth dead — see _manualConfirmPollTimer fix above for the
           // full context. The Phase-B exit guard (slowMode &&
@@ -7443,6 +7515,7 @@
         }
         if (!resp.ok) return;   // transient — retry next tick
         const status = await resp.json();
+        if (form !== _formSeq) return;
 
         // Update D4H indicator icon + tooltip.
         // Selective-mode (2026-05-19) simplified scheme — 🟢 or 🔴 only:
