@@ -586,3 +586,18 @@ def test_pdf_build_recipe_is_recorded():
     body = script.read_text(encoding="utf-8")
     for flag in ("--pdf-engine=xelatex", "Helvetica Neue", "--toc-depth=2", "pdf-symbols.tex"):
         assert flag in body, f"docs/build-docs-pdf.sh no longer pins {flag!r}"
+
+
+def test_every_map_tile_host_is_named_in_the_architecture_doc():
+    """docs/architecture.md, third-party summary vs. the tile addresses the page and
+    /map-config use. The dispatcher's browser talks to these hosts directly, so a
+    new one is a new outside party that sees which area is being looked at."""
+    page = (_REPO_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+    code = _BACKEND_MAIN.read_text(encoding="utf-8")
+    config = code[code.index("async def map_config("):code.index("async def apply_staging_override(")]
+    in_page = re.findall(r'const _SMAP_\w+_URL =\s*"https://([^/"]+)', page)
+    in_config = re.findall(r'"https://([^/"]+)/', config)
+    assert len(in_page) == len(re.findall(r"const _SMAP_\w+_URL =", page)) >= 3 and len(in_config) >= 2
+    doc = _ARCHITECTURE_MD.read_text(encoding="utf-8")
+    missing = sorted({h for h in in_page + in_config if f"`{h}`" not in doc})
+    assert not missing, f"map tile hosts used by the code but not named in docs/architecture.md: {missing}"

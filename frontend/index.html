@@ -702,6 +702,194 @@
       border-color: #ffa547;
     }
 
+    /* Staging map. Pin and list-badge colours are the same on purpose: the
+       badge in the list is the pin on the map. */
+    #staging-override-panel.smap-on #override-text-controls { display: none; }
+    #staging-override-panel:not(.smap-on) #smap { display: none; }
+    #smap { margin-top: 0.7rem; }
+    #smap button { font-family: inherit; }
+    #smap :focus-visible { outline: 2px solid #ffa547; outline-offset: 2px; }
+    .smap-now {
+      display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;
+      padding: 0.55rem 0.7rem; margin-bottom: 0.6rem;
+      background: #2a1a1c; border: 1px solid #8c3a35; border-radius: 6px;
+    }
+    .smap-now-text { flex: 1 1 14rem; min-width: 0; line-height: 1.35; }
+    .smap-now-text b { color: #fff; overflow-wrap: anywhere; }
+    .smap-now-text span { display: block; font-size: 0.8rem; color: #c9b4b4; }
+    .smap-now-text span.is-warn { color: #f5b942; }
+    .smap-search { display: flex; gap: 0.5rem; margin-bottom: 0.6rem; }
+    .smap-search input {
+      flex: 1; min-width: 0; height: 2.6rem; padding: 0 0.75rem;
+      background: #0d1117; color: #e6edf3; border: 1px solid #3a4a7a;
+      border-radius: 6px; font-size: 16px;  /* under 16px iOS zooms the page */
+    }
+    .smap-btn {
+      min-height: 2.6rem; padding: 0 0.9rem; border-radius: 6px;
+      background: #2a3550; color: #e6edf3; border: 1px solid #3a4a7a;
+      font-size: 0.88rem; text-decoration: none;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .smap-btn:hover { background: #3a4a7a; }
+    .smap-btn.is-primary { background: #ffa547; border-color: #ffa547; color: #1a1a2e; font-weight: 700; }
+    .smap-btn.is-primary:hover { background: #ffb867; }
+    .smap-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .smap-status { font-size: 0.84rem; line-height: 1.4; color: #a8b8f5; margin-bottom: 0.6rem; min-height: 1.4em; }
+    .smap-status.is-warn { color: #f5b942; }
+    .smap-status.is-error { color: #f5a8a8; }
+    .smap-status.is-success { color: #a8f5a8; }
+    .smap-body { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: 0.7rem; }
+    /* A map needs room: on a laptop the results card grows past the 860px
+       column. Margins, not a transform, which would trap the full-screen map. */
+    @media (min-width: 1000px) {
+      #results-card:has(#staging-override-panel.smap-on) {
+        margin-inline: calc((860px - min(1240px, 100vw - 4rem)) / 2);
+      }
+      .smap-body { grid-template-columns: minmax(0, 1fr) 21rem; }
+    }
+    .smap-mapcol { min-width: 0; display: flex; flex-direction: column; }
+    .smap-mapwrap {
+      position: relative; height: 27rem; border-radius: 6px; overflow: hidden;
+      border: 1px solid #3a4a7a; background: #dfe3e8;
+    }
+    #smap-map { position: absolute; inset: 0; z-index: 0; }
+    #smap-map .leaflet-control-attribution { font-size: 11px; }
+    #smap.smap-nomap .smap-mapwrap { display: none; }
+    .smap-tools { position: absolute; top: 10px; right: 10px; z-index: 5; display: flex; gap: 6px; }
+    .smap-tool, .smap-area {
+      background: #fff; color: #1f2937; border: 1px solid #b6bdc8; border-radius: 6px;
+      min-height: 2.4rem; padding: 0 0.75rem; font-size: 0.84rem; font-weight: 600; white-space: nowrap;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.3);
+    }
+    .smap-tool:hover, .smap-area:hover { background: #eef2f7; }
+    .smap-area {
+      position: absolute; z-index: 5; left: 50%; top: 58px; transform: translateX(-50%);
+      border-radius: 999px; white-space: nowrap; color: #1a56c4;
+    }
+    .smap-hint {
+      position: absolute; inset: 0; z-index: 6; display: flex; align-items: center; justify-content: center;
+      background: rgba(15,20,35,0.55); color: #fff; font-size: 1rem; text-align: center; padding: 1rem;
+      opacity: 0; pointer-events: none; transition: opacity 0.2s;
+    }
+    .smap-hint.is-on { opacity: 1; }
+    .smap-card {
+      margin-top: 0.6rem; padding: 0.7rem 0.8rem; min-height: 7.4rem;
+      background: #1a2030; border: 1px solid #3a4a7a; border-radius: 6px;
+    }
+    .smap-card h3 { font-size: 1rem; color: #fff; line-height: 1.3; overflow-wrap: anywhere; }
+    .smap-card p { font-size: 0.84rem; color: #b9c3d6; line-height: 1.4; margin-top: 0.2rem; overflow-wrap: anywhere; }
+    .smap-card p.is-warn { color: #f5b942; }
+    .smap-card-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.6rem; }
+    .smap-phone-only { display: none; }
+    .smap-inuse { color: #ff9d94; font-weight: 700; font-size: 0.88rem; align-self: center; margin-right: 0.3rem; }
+    /* height 0 + min-height 100%: as tall as the map and card beside it, never taller. */
+    .smap-list { height: 0; min-height: 100%; overflow-y: auto; border: 1px solid #2a3550; border-radius: 6px; background: #1a2030; color-scheme: dark; }
+    #smap.smap-nomap .smap-body { grid-template-columns: 1fr; }
+    #smap.smap-nomap .smap-list { height: auto; min-height: 0; max-height: 26rem; }
+    .smap-list h4 {
+      position: sticky; top: 0; z-index: 1; padding: 0.4rem 0.7rem; background: #232c42;
+      font-size: 0.78rem; font-weight: 600; color: #b9c3d6;
+    }
+    .smap-row {
+      display: flex; gap: 0.6rem; align-items: flex-start; width: 100%; text-align: left;
+      padding: 0.5rem 0.6rem; min-height: 3rem; border-radius: 0; background: transparent; color: #e6edf3;
+      border-bottom: 1px solid #263049; font-size: 0.86rem; line-height: 1.35;
+    }
+    .smap-row:hover, .smap-row.is-hover { background: #243050; }
+    .smap-row.is-selected { background: #2d3d68; }
+    .smap-row-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+    .smap-row-text small { display: block; color: #a4afc4; font-size: 0.78rem; }
+    .smap-row-text small.is-use { color: #ff9d94; font-weight: 700; }
+    .smap-row-far { flex: 0 0 auto; font-size: 0.78rem; line-height: 1.6; color: #d5dcea; font-variant-numeric: tabular-nums; }
+    .smap-row-far.is-warn { color: #f5b942; }
+    .smap-badge {
+      flex: 0 0 auto; min-width: 1.6rem; height: 1.6rem; padding: 0 0.3rem; border-radius: 999px;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: var(--pin); color: #fff; font-size: 0.78rem; font-weight: 700;
+    }
+    .is-rec { --pin: #1f5fd0; } .is-officer { --pin: #7a35c9; } .is-found { --pin: #0b7a5b; }
+    .is-site { --pin: #46506b; } .is-inuse { --pin: #cf2f26; }
+    .smap-pin { width: 44px; height: 48px; position: relative; }
+    .smap-pin i {
+      position: absolute; left: 7px; top: 8px; width: 30px; height: 30px; background: var(--pin);
+      border: 2px solid #fff; border-radius: 50% 50% 50% 0; transform: rotate(-45deg);
+      box-shadow: -1px 2px 4px rgba(0,0,0,0.45);
+    }
+    .smap-pin span {
+      position: absolute; left: 7px; top: 8px; width: 30px; height: 30px; line-height: 30px;
+      text-align: center; color: #fff; font: 700 13px/30px -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    /* Moved aside so its neighbour stays readable: a line leads back to the
+       true position. */
+    .smap-lead { position: absolute; left: 22px; top: 46px; height: 2px; background: #1f2937; transform-origin: 0 50%; }
+    .smap-lead::before {
+      content: ""; position: absolute; left: -3px; top: -2px; width: 6px; height: 6px;
+      border-radius: 50%; background: #1f2937; box-shadow: 0 0 0 1.5px #fff;
+    }
+    .smap-marker { pointer-events: none !important; }
+    .smap-marker .smap-pin { pointer-events: auto; cursor: pointer; }
+    .smap-pin.is-selected i, .smap-pin.is-hover i { box-shadow: 0 0 0 4px #ffa547, -1px 2px 4px rgba(0,0,0,0.45); }
+    .smap-pin.is-inuse { transform: scale(1.18); transform-origin: 22px 46px; }
+    /* The LKP label hangs BELOW its point and pins stand above theirs, so a
+       place exactly on the LKP hides neither. */
+    .smap-flagbox { position: absolute; }
+    .smap-flagbox::before {
+      content: ""; position: absolute; left: -6px; top: -6px; width: 12px; height: 12px;
+      background: #f1592a; border: 2px solid #fff; border-radius: 50%; box-sizing: border-box;
+      box-shadow: 0 0 3px rgba(0,0,0,0.6);
+    }
+    .smap-flag {
+      position: absolute; left: 0; top: 11px; transform: translateX(-50%); white-space: nowrap;
+      background: #111827; color: #fff; border: 2px solid #f1592a; border-radius: 5px;
+      padding: 1px 6px; font: 700 12px/18px -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    .smap-flag.is-res { border-color: #9aa4b5; }
+    #smap.smap-full {
+      position: fixed; inset: 0; z-index: 900; margin: 0; padding: 0.8rem; background: #131c2e;
+      display: flex; flex-direction: column;
+    }
+    #smap.smap-full .smap-body { flex: 1; min-height: 0; grid-template-columns: minmax(0, 1fr) 21rem; }
+    #smap.smap-full .smap-mapcol { min-height: 0; }
+    #smap.smap-full .smap-mapwrap { flex: 1; height: auto; min-height: 0; }
+    @media (max-width: 700px) {
+      .smap-body, #smap.smap-full .smap-body { grid-template-columns: minmax(0, 1fr); }
+      .smap-mapwrap { height: 46vh; min-height: 16rem; }
+      .smap-list { height: auto; min-height: 0; }
+      .smap-tools { gap: 4px; right: 8px; }
+      .smap-tool { padding: 0 0.55rem; }
+      .smap-mapwrap .leaflet-control-zoom { display: none; }
+      .smap-card-actions { display: grid; grid-template-columns: 1fr 1fr; }
+      .smap-card-actions .smap-btn { padding: 0 0.3rem; font-size: 0.84rem; text-align: center; }
+      .smap-card-actions > :first-child { grid-column: 1 / -1; text-align: center; }
+      .smap-card p.smap-phone-only { display: block; color: #7ee2a8; }
+      .smap-card .smap-btn.smap-phone-only { display: block; }
+      /* Full screen is for looking at the map: the search box, the map, and the
+         card cut to what is needed to choose. */
+      #smap.smap-full { padding: 0.5rem; }
+      #smap.smap-full .smap-list, #smap.smap-full .smap-now, #smap.smap-full .smap-status.is-idle,
+      #smap.smap-full .smap-card p:not(.is-warn) { display: none; }
+      #smap.smap-full .smap-status { max-height: 3.4em; overflow-y: auto; }
+      #smap.smap-full .smap-card { min-height: 0; max-height: 34vh; overflow-y: auto; margin-top: 0.4rem; padding: 0.5rem 0.6rem; }
+      #smap.smap-full .smap-card-actions { grid-template-columns: repeat(auto-fit, minmax(3.6rem, 1fr)); gap: 0.3rem; margin-top: 0.4rem; }
+      #smap.smap-full .smap-card-actions .smap-btn { font-size: 0.76rem; line-height: 1.15; }
+      #smap.smap-full .smap-body { display: flex; }
+      #smap.smap-full .smap-mapcol { flex: 1; }
+    }
+    /* A phone on its side: the card goes beside the map, or the map gets no height. */
+    @media (max-height: 520px) {
+      #smap.smap-full { padding: 0.4rem; }
+      #smap.smap-full .smap-now, #smap.smap-full .smap-list, #smap.smap-full .smap-status.is-idle { display: none; }
+      #smap.smap-full .smap-status { max-height: 2.8em; overflow-y: auto; }
+      #smap.smap-full .smap-body { display: flex; }
+      #smap.smap-full .smap-mapcol { flex: 1; flex-direction: row; gap: 0.4rem; }
+      #smap.smap-full .smap-card { flex: 0 0 15rem; margin-top: 0; min-height: 0; max-height: none; overflow-y: auto; padding: 0.5rem 0.6rem; }
+      #smap.smap-full .smap-card-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.3rem; }
+      #smap.smap-full .smap-card-actions > :first-child { grid-column: 1 / -1; text-align: center; }
+      #smap.smap-full .smap-card-actions .smap-btn { padding: 0 0.3rem; font-size: 0.78rem; text-align: center; }
+      #smap.smap-full .smap-card .smap-btn.smap-phone-only { display: block; }
+    }
+    @media (prefers-reduced-motion: reduce) { .smap-hint { transition: none; } }
+
     /* PR-D-2: needs-review affordance for the Event Name line after override
        auto-update (address mode). Visible inside the textarea itself is hard
        (textarea content is plain text), so the affordance is a status alert
@@ -1059,7 +1247,7 @@
     <div class="summary-legend">
       <span class="lg-edit">Edit freely: your edit goes into the incident record</span>
       <span class="lg-map">Changes here require manual edit of CalTopo marker location</span>
-      <span class="lg-lock">Do not type: use Address Override</span>
+      <span class="lg-lock">Do not type: use the staging map</span>
     </div>
     <div class="result-actions">
       <button id="copy-btn">📋 Copy to Clipboard</button>
@@ -1074,7 +1262,7 @@
          dispatch buttons (Step 3). NOT part of textarea content. -->
     <div id="dispatch-divider" style="margin:1.25rem 0 0; padding:0.5rem 0.75rem; background:#16213e; border-left:3px solid #444; border-radius:0 4px 4px 0; font-size:0.78rem; color:#666; line-height:1.4;">
       ✏️ <strong style="color:#4a7fc1;">Edit above</strong> to correct MP name, DOB, contact, phone, or Event Name.
-      Use <strong style="color:#ffa547;">Override Staging</strong> (below) to change the staging location.
+      Use the <strong style="color:#ffa547;">staging map</strong> (below) to change the staging location.
       Clicking any button below locks this field.
     </div>
 
@@ -1084,7 +1272,41 @@
          officer staging text geocoded 137 mi off), or last-minute operational
          knowledge that wasn't on the form. -->
     <details id="staging-override-panel">
-      <summary>Override Staging Location</summary>
+      <summary>Choose Staging Location</summary>
+
+      <!-- Staging map: recommendations, search results and the SAR sites as pins
+           and as a list. Filled in by _smapShow() after extraction. The list and
+           the search box work without the map picture. -->
+      <div id="smap">
+        <div class="smap-now" id="smap-now"></div>
+        <form class="smap-search" id="smap-search" role="search">
+          <input type="text" id="smap-query" maxlength="2000" autocomplete="off" enterkeyhint="search"
+                 placeholder="Address, lat/lng, UTM or grid"
+                 aria-label="Search for a staging location by address, latitude and longitude, UTM, grid, or Google Maps link">
+          <button type="submit" class="smap-btn" id="smap-find">Search</button>
+        </form>
+        <div class="smap-status" id="smap-status" role="status" aria-live="polite"></div>
+        <div class="smap-body">
+          <div class="smap-mapcol">
+            <div class="smap-mapwrap" id="smap-mapwrap">
+              <div id="smap-map" role="application" aria-label="Staging map. The same places are in the list."></div>
+              <div class="smap-tools">
+                <button type="button" class="smap-tool" id="smap-layer">Aerial</button>
+                <button type="button" class="smap-tool" id="smap-fit">Show all</button>
+                <button type="button" class="smap-tool" id="smap-expand">Full screen</button>
+              </div>
+              <button type="button" class="smap-area" id="smap-area" hidden>Search this area</button>
+              <div class="smap-hint" id="smap-hint" aria-hidden="true"></div>
+            </div>
+            <div class="smap-card" id="smap-card" tabindex="-1"></div>
+          </div>
+          <div class="smap-list" id="smap-list"></div>
+        </div>
+      </div>
+
+      <!-- Text controls from before the map. Hidden while the map panel works,
+           shown again if it fails to start (_smapFail). -->
+      <div id="override-text-controls">
       <p class="override-help">
         Use when the OCR-derived staging is wrong or you have last-minute
         knowledge. Your pick becomes recommendation #1 with the CalTopo CP
@@ -1132,6 +1354,7 @@
       </div>
       <div id="override-status" class="override-status" style="display:none;"></div>
       <div id="override-results" class="override-results" style="display:none;"></div>
+      </div>
     </details>
 
     <div class="dispatch-section">
@@ -2110,7 +2333,8 @@
     if (!re.test(text)) {
       return text + (text.endsWith("\n") ? "" : "\n") + newBlock;
     }
-    return text.replace(re, `$1${newBlock}\n$2`);
+    // A function, because "$1" or "$&" inside a place name is a pattern here.
+    return text.replace(re, (_, log, end) => `${log}${newBlock}\n${end}`);
   }
 
   function _ebParseDispatcherLastName(dispatcher) {
@@ -2239,6 +2463,10 @@
     if (typeof _manualConfirmPollTimer !== "undefined" && _manualConfirmPollTimer !== null) {
       clearInterval(_manualConfirmPollTimer);
       _manualConfirmPollTimer = null;
+    }
+    if (typeof _dispatchStatusTimer !== "undefined" && _dispatchStatusTimer !== null) {
+      clearInterval(_dispatchStatusTimer);
+      _dispatchStatusTimer = null;
     }
     if (typeof _manualConfirmEventId !== "undefined") {
       _manualConfirmEventId = null;
@@ -2447,16 +2675,21 @@
   //
   // The street addresses MUST match backend/main.py::_CANONICAL_STAGING_FACILITIES
   // (pinned by TestPickListCanonicalFacilities in test_main_regression.py).
+  //
+  // lat/lng place the pin on the staging map. Google's rooftop answer for each
+  // address, 2026-12-21; Nominatim agreed within 25 m on both.
   const _CANONICAL_STAGING_FACILITIES = [
     {
       label:  "Richey Training Center",
       sub:    "155 W Hedding St, San Jose — SAR mutual-aid caravan point",
       commit: "Richey Training Center, 155 W Hedding St, San Jose, CA",
+      badge:  "R", lat: 37.352505, lng: -121.906443,
     },
     {
       label:  "Sheriff's Office",
       sub:    "55 W Younger Ave, San Jose",
       commit: "Sheriff's Office, 55 W Younger Ave, San Jose, CA",
+      badge:  "S", lat: 37.355262, lng: -121.905933,
     },
   ];
 
@@ -2604,61 +2837,30 @@
     let out = taValue;
 
     // Step 1: replace ALL Staging Area for Resources: lines.
-    out = out.replace(
-      /^Staging Area for Resources:.*$/gm,
-      `Staging Area for Resources: ${newBareLine}`
-    );
+    out = _withStagingLine(out, `Staging Area for Resources: ${newBareLine}`);
 
     // Step 2: rebuild the numbered Recommendations list (Full section only).
     // Production header is "Staging Area Recommendations:"; sample mode uses
     // "Staging Recommendations (quality-ranked, top-to-bottom):". Match either.
-    const recHeaderRe = /^(Staging (?:Area )?Recommendations(?:\s*\(quality-ranked, top-to-bottom\))?:\s*)$/m;
-    const headerMatch = out.match(recHeaderRe);
-    if (headerMatch) {
-      const headerLine = headerMatch[0];
-      const headerStart = headerMatch.index;
-      const headerEnd = headerStart + headerLine.length;
-      const after = out.slice(headerEnd + 1);  // skip the trailing newline
-      const numberedLineRe = /^(\d+)\.\s+(.*)$/;
-      const lines = after.split("\n");
-      const blockLines = [];
-      let consumed = 0;
-      for (const ln of lines) {
-        if (numberedLineRe.test(ln)) {
-          blockLines.push(ln);
-          consumed += ln.length + 1;  // +1 for the newline
-        } else if (blockLines.length === 0 && ln.trim() === "") {
-          // Allow ONE leading blank line between header and first item.
-          consumed += ln.length + 1;
-          continue;
-        } else {
-          break;
-        }
-      }
-      // Parse existing entries — from the PRISTINE snapshot when one is given,
-      // so iterating picks rebuilds the original list instead of eroding it.
-      // Positions/consumption stay measured against `out`, which is where the
-      // rebuilt block is written back.
-      let entryLines = blockLines;
-      if (pristineText) {
-        const pHeader = pristineText.match(recHeaderRe);
-        if (pHeader) {
-          const pAfter = pristineText.slice(pHeader.index + pHeader[0].length + 1);
-          const collected = [];
-          for (const ln of pAfter.split("\n")) {
-            if (numberedLineRe.test(ln)) collected.push(ln);
-            else if (collected.length === 0 && ln.trim() === "") continue;
-            else break;
-          }
-          if (collected.length) entryLines = collected;
-        }
-      }
-      // Parse existing entries.
+    const section = _stagingSection(out);
+    if (!section) {
+      // The form had no usable LKP, so the app made no list. Slack reads "1.",
+      // so without a list the choice would never reach the responders. It goes
+      // before the range rings, whose own "1." would be read first.
+      const added = `Staging Area Recommendations:\n1. ${newNumberedItem}\n`;
+      const rings = out.search(/^LPB Range Ring Analysis/m);
+      return rings === -1
+        ? `${out}${out.endsWith("\n") ? "" : "\n"}---\n${added}`
+        : `${out.slice(0, rings)}${added}---\n${out.slice(rings)}`;
+    }
+    {
+      // Entries come from the PRISTINE summary when one is given, so iterating
+      // picks rebuilds the original list instead of eroding it.
+      const pristine = pristineText ? _stagingSection(pristineText) : null;
+      const entryLines = pristine && pristine.items.length ? pristine.items : section.items;
       const existing = entryLines.map((ln) => {
-        const m = ln.match(numberedLineRe);
-        const text = m ? m[2] : ln;
-        const isOfficer = text.includes(_OFFICER_OVERRIDE_LABEL);
-        return { text, isOfficer };
+        const text = ln.replace(/^\d+\.\s+/, "").trim();
+        return { text, isOfficer: text.includes(_OFFICER_OVERRIDE_LABEL) };
       });
       // Build new list: dispatcher entry first, then existing entries minus
       // any that already have the dispatcher label (defensive against double-
@@ -2680,22 +2882,12 @@
         if (dropIdx === -1) break;  // can't drop further (all are special)
         newList.splice(dropIdx, 1);
       }
-      // Append a trailing newline so the output preserves the blank line
-      // that typically separates the numbered list from the next section
-      // (e.g. "Koester (Hiker, IPP=LKP):"). The suffix starts at the blank-
-      // line's newline, so prefix(\n) + rebuilt(\n) + suffix(\n+Koester)
-      // produces the original double-newline separator. If there is no
-      // blank line after (e.g. EOF or another section starting immediately),
-      // the cost is one cosmetically harmless extra newline.
-      const rebuilt = newList.map((e, idx) => `${idx + 1}. ${e.text}`).join("\n") + "\n";
-      const blockText = (blockLines.length === 0)
-        ? `\n${rebuilt}`
-        : (lines[0] === "" ? `\n${rebuilt}` : rebuilt);
-      out = out.slice(0, headerEnd + 1) +
-            blockText +
-            (consumed > 0 ? out.slice(headerEnd + 1 + consumed) : after);
+      // Lines the dispatcher typed inside the list follow it: a note between two
+      // entries must not stop the renumbering, or two entries share a number.
+      const rebuilt = newList.map((e, idx) => `${idx + 1}. ${e.text}`).concat(section.extra).join("\n");
+      const gap = /^\n[ \t]*\n/.test(out.slice(section.headEnd)) ? "\n\n" : "\n";
+      out = out.slice(0, section.headEnd) + gap + rebuilt + out.slice(section.end);
     }
-
 
     return out;
   }
@@ -2720,21 +2912,131 @@
     );
   }
 
+  // The recommendations block: heading through its last numbered entry. Lines a
+  // dispatcher typed in between are `extra`, never the end of the list: stopping
+  // at one leaves the old entries below the new ones. A second "1." is the range
+  // rings, whose heading may have been deleted.
+  function _stagingSection(text) {
+    const head = text.match(/^Staging (?:Area )?Recommendations(?:\s*\(quality-ranked, top-to-bottom\))?:[ \t]*$/m);
+    if (!head) return null;
+    const headEnd = head.index + head[0].length, items = [];
+    let at = headEnd, end = at, extra = [], pending = [];
+    for (const ln of text.slice(at + 1).split("\n")) {
+      if (/^(?:LPB|Koester|Event Log|Initial Incident)\b/.test(ln)) break;
+      const n = ln.match(/^(\d+)\.\s/);
+      if (n && items.length && Number(n[1]) === 1) break;
+      at += 1 + ln.length;
+      if (n) { end = at; items.push(ln); extra = extra.concat(pending); pending = []; }
+      else if (ln.trim()) pending.push(ln);
+    }
+    // Half of a split "1." line is ours, and a typed --- would cut the list.
+    extra = extra.filter((ln) => !ln.includes(_DISPATCHER_OVERRIDE_LABEL) && !/^---/.test(ln));
+    return { start: head.index, headEnd, end, items, extra };
+  }
+
+  // Every "Staging Area for Resources:" line, or a new one if it was deleted.
+  function _withStagingLine(text, line) {
+    const re = /^Staging Area for Resources:.*$/gm;
+    if (text.search(re) !== -1) return text.replace(re, () => line);
+    const at = text.search(/^(?:CalTopo Map ID:|Dispatcher:|---)/m);
+    return at === -1 ? `${line}\n${text}` : `${text.slice(0, at)}${line}\n${text.slice(at)}`;
+  }
+
+  // Puts back a list heading deleted since the last choice. Without it the old
+  // entries look like typed text, and the first of them would go to Slack.
+  function _withStagingHeading(text, committedText) {
+    const then = _stagingSection(committedText || "");
+    if (!then || _stagingSection(text)) return text;
+    const lines = text.split("\n");
+    let at = lines.findIndex((ln) => /^\d+\.\s/.test(ln) && then.items.some((item) => item.startsWith(ln.trim())));
+    if (at === -1) return text;
+    for (let i = at; i >= 0 && !/^---/.test(lines[i]); i -= 1) if (/^1\.\s/.test(lines[i])) at = i;
+    lines.splice(at, 0, committedText.slice(then.start, then.headEnd));
+    return lines.join("\n");
+  }
+
+  // Numbered entries are rebuilt on every choice and on undo. True when the
+  // dispatcher retyped any since the last choice, so the page can say so.
+  function _overrideListRetyped(live, backup) {
+    if (!backup || !backup.committedText || live === backup.committedText) return false;
+    const now = _stagingSection(live), then = _stagingSection(backup.committedText);
+    return !now || !then || now.items.join("\n") !== then.items.join("\n");
+  }
+
+  // What Slack would send instead of the choice, or "" when it sends the choice.
+  // Slack reads the first line starting "1.", which a typed line can take over.
+  function _overrideSlackClash() {
+    if (!_dispatcherStagingOverride) return "";
+    const sent = parseOcrResult(document.getElementById("result-text").value).stagingRec || "";
+    return sent === _overrideExpectedRec() ? "" : sent || "nothing";
+  }
+
+  function _overrideClashText(sent) {
+    return `Slack would send "${sent}", because another line that starts with "1." comes first in the summary. ` +
+      `Delete that line, or its number. The dispatch buttons stop until you do.`;
+  }
+
+  function _overrideExpectedRec() {
+    return parseOcrResult(`1. ${_dispatcherStagingOverride.address}`).stagingRec;
+  }
+
+  // The summary with the original staging back in it. Whatever the dispatcher
+  // corrected since choosing (an age, a phone number) stays: writing the whole
+  // backup over it would dispatch the wrong values with no sign of it.
+  function _overrideRevertedText(live, backup) {
+    const was = backup.ocrText;
+    if (!live || live === backup.committedText) return was;
+    const lineRe = /^Staging Area for Resources:.*$/m;
+    const wasLine = was.match(lineRe), old = _stagingSection(was);
+    let out = _removeOverrideEventLogEntries(live);
+    out = wasLine ? _withStagingLine(out, wasLine[0]) : out.replace(/^Staging Area for Resources:.*\n?/gm, "");
+    out = _withStagingHeading(out, backup.committedText);
+    const cur = _stagingSection(out);
+    if (!cur) {
+      if (!old) return out;
+      const block = [was.slice(old.start, old.headEnd), ...old.items].join("\n");
+      const rings = out.search(/^LPB Range Ring Analysis/m);
+      return rings === -1 ? `${out}${out.endsWith("\n") ? "" : "\n"}---\n${block}\n`
+                          : `${out.slice(0, rings)}${block}\n---\n${out.slice(rings)}`;
+    }
+    let before = out.slice(0, cur.start), after = out.slice(cur.end);
+    // Only the numbered entries come from the backup. Typed lines come from the
+    // live text, so none is doubled, and one deleted since does not return.
+    if (old) {
+      const top = was.slice(old.start, old.headEnd) + (/^\n[ \t]*\n/.test(was.slice(old.headEnd)) ? "\n" : "");
+      return before + [top, ...old.items, ...cur.extra].join("\n") + after;
+    }
+    // The choice added this section, with one --- of its own. Take both away.
+    after = after.replace(/^\n/, "");
+    if (/^---[ \t]*\n/.test(after)) after = after.replace(/^---[ \t]*\n/, "");
+    else before = before.replace(/\n---[ \t]*\n$/, "\n");
+    return before + cur.extra.map((ln) => ln + "\n").join("") + after;
+  }
+
+  // A map needs one point: the LKP, or staging chosen for a form with no LKP.
+  function _showIncidentMapButton() {
+    const btn = document.getElementById("incident-map-btn");
+    const ready = _rawMapData && (_rawMapData.lkp || _rawMapData.staging?.length);
+    if (btn) btn.style.display = ready ? "inline-flex" : "none";
+  }
+
   function _overrideRevertTextareaAndMapData() {
     if (!_stagingOverrideBackup) return;
     const ta = document.getElementById("result-text");
-    if (ta) ta.value = _stagingOverrideBackup.ocrText;
+    if (ta) ta.value = _overrideRevertedText(ta.value, _stagingOverrideBackup);
     _stagingWrittenByTurbo = _stagingOverrideBackup.stagingSnapshot;
-    _rawOcrText = _stagingOverrideBackup.ocrText;
+    _rawOcrText = ta ? ta.value : _stagingOverrideBackup.ocrText;
     if (_rawMapData && Array.isArray(_stagingOverrideBackup.mapDataStaging)) {
       _rawMapData.staging = _stagingOverrideBackup.mapDataStaging;
     }
     _stagingOverrideBackup = null;
     _dispatcherStagingOverride = null;
+    _showIncidentMapButton();
     // Same staleness trap as the commit path: after a revert the list must stop
     // offering the override that no longer exists — clicking that row would
     // re-commit a deleted entry carrying an already-applied dispatcher label.
     _overrideRenderPickList();
+    _smapRefresh();
   }
 
   function _overrideResetUI() {
@@ -2747,9 +3049,11 @@
   }
 
   function _overrideResetAll() {
-    // Full reset: revert any active override AND clear input fields AND
-    // collapse the panel. Called by clearResults() and _ebResetForNewIncident.
-    if (_dispatcherStagingOverride) _overrideRevertTextareaAndMapData();
+    // Full reset, for a new incident: drop any active override, clear the input
+    // fields and collapse the panel. Dropped, not reverted: the revert writes
+    // the old form's summary back into the box that Clear has just emptied.
+    _stagingOverrideBackup = null;
+    _dispatcherStagingOverride = null;
     _overrideResetUI();
     const ids = ["override-address-input", "override-latlng-input", "override-utm-input"];
     ids.forEach((id) => {
@@ -2758,6 +3062,7 @@
     });
     const panel = document.getElementById("staging-override-panel");
     if (panel) panel.open = false;
+    _smapReset();
     const def = document.querySelector('input[name="override-mode"][value="address"]');
     if (def) def.checked = true;
     _overrideSetMode("address");
@@ -2836,7 +3141,12 @@
        // em-dash is the responders' Slack maps-link query. Filtered on BOTH the
        // type and the label because the two surfaces are populated independently.
        .filter((r) => r.type !== "dispatcher" &&
-                      !r.text.includes(_DISPATCHER_OVERRIDE_LABEL));
+                      !r.text.includes(_DISPATCHER_OVERRIDE_LABEL))
+       // Typed over by hand: the text is a new place, the coordinates are not.
+       .filter((r) => {
+         const was = _smap.ocr.find((o) => o.n === r.n);
+         return !was || was.text.split(" — ")[0].trim() === r.text.split(" — ")[0].trim();
+       });
   }
 
   // Issue #414 — apply the pick-list cap, reserving the last slot for an
@@ -2982,11 +3292,23 @@
   // the "fell back" half; navigability is tested DIRECTLY on the text.
   function _overrideLkpAddress() {
     const ta = document.getElementById("result-text");
-    const m = ta && ta.value.match(/^Last Known Position:\s*(.+)$/m);
-    if (m && m[1].trim()) return m[1].trim();
+    // A blank field is written as a placeholder, and responders' phones would
+    // search for "[not recorded]".
+    const real = (v) => {
+      const t = String(v || "").trim();
+      return t && !/^(?:\[.*\]|not recorded|unknown|n\/a|none)$/i.test(t) ? t : null;
+    };
+    const line = (name) => {
+      const m = ta && ta.value.match(new RegExp(`^${name}:[ \\t]*(.+)$`, "m"));
+      return m ? real(m[1]) : null;
+    };
     // Fallback to the label the backend attached to the LKP marker.
     const lbl = _rawMapData && _rawMapData.lkp && _rawMapData.lkp.label;
-    return lbl ? String(lbl).replace(/^LKP\s*[—-]\s*/, "").trim() : null;
+    const lkp = line("Last Known Position") || real(String(lbl || "").replace(/^LKP\s*[—-]\s*/, ""));
+    if (lkp) return { address: lkp, whose: "LKP" };
+    // With no LKP on the form the backend puts the LKP marker on the home.
+    const home = line("Residence Address");
+    return home ? { address: home, whose: "home" } : null;
   }
 
   function _overrideSitsOnLkp(rec) {
@@ -3047,13 +3369,13 @@
     const lkpAddr = _overrideLkpAddress();
     if (lkpAddr && _overrideNeedsLkpSubstitution(rec)) {
       substitutedFrom = rec.text;
-      address = lkpAddr;
+      address = lkpAddr.address;
     }
     _overrideCommit(
       { address, lat: rec.lat, lng: rec.lng },
       null,
       "recommendation",
-      { text: rec.text, lat: rec.lat, lng: rec.lng, n: rec.n, substitutedFrom },
+      { text: rec.text, lat: rec.lat, lng: rec.lng, n: rec.n, substitutedFrom, whose: lkpAddr && lkpAddr.whose },
     );
   }
 
@@ -3072,6 +3394,7 @@
     const primaryBtn = document.createElement("button");
     primaryBtn.type = "button";
     primaryBtn.textContent = "Use this";
+    primaryBtn.disabled = _overrideLocked;
     primaryBtn.addEventListener("click", () => {
       _overrideCommit({
         address: primary.address,
@@ -3104,6 +3427,7 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.textContent = "Use this instead";
+      btn.disabled = _overrideLocked;
       btn.addEventListener("click", () => {
         _overrideCommit({
           address: n.display,
@@ -3125,7 +3449,9 @@
   // a location rather than promoting an existing one.
   function _overrideCommit(picked, eventNameSuggestion, mode, source) {
     const ta = document.getElementById("result-text");
-    if (!ta) return;
+    // A lookup can answer after a dispatch step has locked staging, so the
+    // check is here, not only on the buttons.
+    if (!ta || _overrideLocked) return;
 
     // Only snapshot the backup on the FIRST commit per incident — if the
     // dispatcher iterates (Apply X → Apply Y without intermediate Clear),
@@ -3150,10 +3476,17 @@
         ocrText: ta.value,
         mapDataStaging: _rawMapData && Array.isArray(_rawMapData.staging)
           ? JSON.parse(JSON.stringify(_rawMapData.staging))
-          : null,
+          : (_rawMapData ? [] : null),   // or undo leaves the choice in CalTopo
         stagingSnapshot: _stagingWrittenByTurbo,
       };
     }
+
+    // Every choice starts from the summary as it reads WITHOUT the last choice,
+    // corrections included. Building on the live text instead would make a
+    // correction typed between two choices look like part of the second one,
+    // and undo would delete it.
+    const base = _overrideRevertedText(ta.value, _stagingOverrideBackup);
+    _stagingOverrideBackup.ocrText = base;
 
     _dispatcherStagingOverride = {
       address: picked.address,
@@ -3227,8 +3560,7 @@
 
     // Mutate textarea.
     let newText = _applyStagingOverrideToTextareaText(
-      ta.value, _dispatcherStagingOverride, source ? source.text : null,
-      _stagingOverrideBackup ? _stagingOverrideBackup.ocrText : null
+      base, _dispatcherStagingOverride, source ? source.text : null, base
     );
 
     // A staging override MUST NOT touch the Event Name (Bill, 2026-07-27).
@@ -3301,7 +3633,7 @@
     // unnavigable — the 2026-08-08 entry made that claim about a house-numbered
     // street address.
     const _subNote = (source && source.substitutedFrom)
-      ? ` (officer text "${_truncateOnWord(source.substitutedFrom, 80)}" did not resolve to an address; using the LKP address)`
+      ? ` (officer text "${_truncateOnWord(source.substitutedFrom, 80)}" did not resolve to an address; using the ${source.whose} address)`
       : "";
     const _entries = [
       `Staging override applied via ${modeLabel}: `
@@ -3315,10 +3647,21 @@
 
     ta.value = newText;
     _stagingSnapshotRecord();
+    _stagingOverrideBackup.committedText = ta.value;
+    // Record what Slack SHOULD send, so the guard stops the dispatch buttons
+    // until the line that took its place is gone.
+    const clash = _overrideSlackClash();
+    _smap.clash = !!clash;
+    if (clash) {
+      _stagingWrittenByTurbo.rec = _stagingSnapshotOf(`1. ${_dispatcherStagingOverride.address}`).rec;
+      _stagingWrittenByTurbo.clash = _overrideClashText(clash);
+    }
+    _showIncidentMapButton();
     _rawOcrText = newText;
 
     _overrideClearResults();
-    _overrideShowStatus(alertMessage, "is-success");
+    if (clash) _overrideShowStatus(_overrideClashText(clash), "is-error");
+    else _overrideShowStatus(alertMessage, "is-success");
     const apply = document.getElementById("override-apply-btn");
     const clear = document.getElementById("override-clear-btn");
     if (apply) apply.style.display = "none";
@@ -3329,6 +3672,7 @@
     // just replaced. Re-render here so the list always matches what it is
     // offering to change.
     _overrideRenderPickList();
+    _smapRefresh();
   }
 
   // Strip any prior "Staging override applied via ..." entries from the
@@ -3386,6 +3730,7 @@
     const apply = document.getElementById("override-apply-btn");
     if (apply) { apply.disabled = true; apply.textContent = "Applying…"; }
 
+    const form = _formSeq;
     try {
       const resp = await fetch(`${BACKEND_URL}/apply-staging-override`, {
         method: "POST",
@@ -3399,10 +3744,12 @@
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({}));
         const msg = err.detail || `HTTP ${resp.status}`;
+        if (form !== _formSeq) return;
         _overrideShowStatus(msg, "is-error");
         return;
       }
       const result = await resp.json();
+      if (form !== _formSeq) return;
       const primary = Object.assign({}, result.primary, {
         event_name_streetname_suggestion: result.event_name_streetname_suggestion,
       });
@@ -3476,9 +3823,10 @@
         );
       }
     } catch (err) {
+      if (form !== _formSeq) return;
       _overrideShowStatus("Network error — check your connection and try again.", "is-error");
     } finally {
-      if (apply) { apply.disabled = false; apply.textContent = "Apply Override"; }
+      if (apply && form === _formSeq) { apply.disabled = _overrideLocked; apply.textContent = "Apply Override"; }
     }
   }
 
@@ -3517,6 +3865,1304 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Staging map
+  //
+  // The recommendations, the officer's choice, the SAR sites and any search
+  // results, as pins and as a list. It replaces reading a text list, looking
+  // each line up in Google Maps by hand, and coming back.
+  //
+  // It is a VIEW over the override code above, not a second write path: every
+  // "Use this staging" goes through _overrideCommit, so the summary, the Slack
+  // link and the CalTopo data still change together or not at all (ops#873).
+  //
+  // Any of these can fail on its own:
+  //   street tiles  -> the USGS street map takes over
+  //   Esri photo    -> the county photo takes over
+  //   county photo  -> the USGS photo under it shows through
+  //   map library   -> the list, the search and the links still work
+  //   this code     -> _smapFail() brings back the text controls
+  // ---------------------------------------------------------------------------
+  const _SMAP_LIB = "vendor/leaflet-1.9.4/leaflet";
+  const _SMAP_FAR_M = 3000;          // same line as _OVERRIDE_LKP_DIVERGENCE_M in main.py
+  const _SMAP_AREA_MIN_M = 300;      // same bounds as radius_m in /apply-staging-override
+  const _SMAP_AREA_MAX_M = 1200;
+  // USGS publishes real imagery to zoom 16 here; past that Leaflet enlarges it.
+  const _SMAP_AERIAL_URL =
+    "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}";
+  // Santa Clara County's own photo, 3-6 inches a pixel (flown Nov 2023 - Jan
+  // 2024), over the USGS one. Its tiles count from their own corner, not the web
+  // standard, so a plain {z}/{y}/{x} layer gets 404s: see _smapCountyTiles.
+  const _SMAP_COUNTY_URL =
+    "https://tiles.arcgis.com/tiles/NkcnS0qk4w2wasOJ/arcgis/rest/services/OrthoImagery2024/MapServer/tile/";
+  const _SMAP_COUNTY_ORIGIN = { x: -115860600, y: 151575000 };   // tileInfo.origin, in metres
+  const _SMAP_COUNTY_BOUNDS = [[36.861, -122.240], [37.518, -121.165]];   // its fullExtent
+  const _SMAP_COUNTY_CREDIT = "Photo: County of Santa Clara / Sanborn, 2024";
+  // Used instead of the county photo, everywhere, when the server has an Esri
+  // key. Esri asks for both the "Powered by" link and the source list.
+  const _SMAP_ESRI_CREDIT =
+    'Powered by <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a> | ' +
+    'Esri, Vantor, Earthstar Geographics, and the GIS User Community';
+  // The street map when the server has no Esri key, or when Esri is down.
+  const _SMAP_USGS_STREETS_URL =
+    "https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}";
+  // Attribution is a licence condition. The text is the service's own copyrightText.
+  const _SMAP_STREETS_CREDIT =
+    'Powered by <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a> | ' +
+    'Map data <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>, ' +
+    'Microsoft, Esri Community Maps contributors, Map layer by Esri';
+  const _SMAP_USGS_CREDIT =
+    'Map: <a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank" rel="noopener">USGS The National Map</a>';
+
+  const _smap = {
+    on: false,         // the map UI is in charge (false = text controls)
+    esri: false,       // Esri's photo is in use, so close-ups are sharp everywhere
+    ocr: [],           // recommendation coordinates as extracted, by number
+    found: [],         // places from the last search or tapped spot
+    used: null,        // the place in force, when it is not recommendation 1
+    selectedId: null,
+    busy: false,
+    picks: 0,          // counts choices, so a slow search cannot replace one
+    seq: 0,            // drops a search answer that arrives after a reset
+    status: null,
+    map: null, layers: null, layer: "streets", pins: null, moving: false,
+    libPromise: null, fitted: false, lastArea: null,
+  };
+
+  const _smapEl = (id) => document.getElementById(id);
+
+  function _smapNode(tag, className, text) {
+    const n = document.createElement(tag);
+    if (className) n.className = className;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+
+  // --- pure helpers ---------------------------------------------------------
+
+  function _smapDistanceM(a, b) {
+    if (!a || !b || ![a.lat, a.lng, b.lat, b.lng].every(Number.isFinite)) return null;
+    const rad = Math.PI / 180;
+    const h = Math.sin((b.lat - a.lat) * rad / 2) ** 2
+      + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin((b.lng - a.lng) * rad / 2) ** 2;
+    return 2 * 6371000 * Math.asin(Math.sqrt(h));
+  }
+
+  // Miles first, always (CLAUDE.md, "Koester distances").
+  function _smapDistanceText(m) {
+    const mi = m / 1609.344, km = m / 1000;
+    const d = (v) => (v < 10 ? v.toFixed(2) : v.toFixed(1));
+    return `${d(mi)} mi (${d(km)} km)`;
+  }
+
+  // What a responder's phone searches: recommendation 1 up to the first em-dash.
+  // Same rule as parseOcrResult's stagingRec, so the link a dispatcher checks
+  // here is the link Slack posts.
+  function _smapLinkText(address) {
+    return String(address || "").split("—")[0].trim();
+  }
+
+  function _smapGoogleUrl(address) {
+    return `https://www.google.com/maps/search/${encodeURIComponent(_smapLinkText(address))}`;
+  }
+
+  // Name, address and details from one recommendation line:
+  //   "1234 Story Rd, San Jose — McDonald's. 0.3 mi from LKP; parking ~20 vehicles."
+  // The model's own distance is dropped. It is often wrong, and the map shows a
+  // measured one beside it.
+  function _smapDescribe(text) {
+    const parts = String(text || "").split(" — ").map((s) => s.trim());
+    const loc = parts[0];
+    // The officer label carries a dash of its own ("… — dispatcher
+    // discretion)"), so everything from a label onward is label.
+    const label = parts.findIndex((p) =>
+      p.includes(_OFFICER_OVERRIDE_LABEL) || p.includes(_DISPATCHER_OVERRIDE_LABEL));
+    const about = (label > 1 || label === -1) ? (parts[1] || "") : "";
+    const cut = about.search(/\.\s+(?=~?\d|parking|restrooms|well-lit|lighting)/i);
+    const kind = (cut === -1 ? about : about.slice(0, cut)).replace(/\.$/, "").trim();
+    const details = (cut === -1 ? "" : about.slice(cut + 1).trim())
+      .replace(/^~?\d+(?:\.\d+)?\+?\s*mi(?:les?)?\b[^;.]*[;.]?\s*/i, "")
+      .replace(/\.$/, "");
+    const byAddress = /^\d/.test(loc) && kind;
+    return { title: byAddress ? kind : loc, sub: byAddress ? loc : kind, details };
+  }
+
+  // One box for everything a dispatcher is given over the radio or the phone.
+  // _smapParseQuery turns the search box into { payload, mode } for
+  // /apply-staging-override, with a `note` to show beside the answer when it had
+  // to fill something in, or { error }. These are its parts.
+
+  // 37°20'10"N 121°53'05"W, 37 20.17 N 121 53.08 W, N37.33 W121.88. The compass
+  // letters are required: without them these are just numbers.
+  function _smapCompass(q) {
+    const t = q.toUpperCase().replace(/[°º'’′"”″:,]+/g, " ").replace(/\s+/g, " ").trim();
+    const num = "(\\d{1,3}(?:\\.\\d+)?)(?: (\\d{1,2}(?:\\.\\d+)?))?(?: (\\d{1,2}(?:\\.\\d+)?))?";
+    const after = t.match(new RegExp(`^${num} ?([NS]) ?${num} ?([EW])$`));
+    const before = t.match(new RegExp(`^([NS]) ?${num} ?([EW]) ?${num}$`));
+    const m = after || (before && [0, before[2], before[3], before[4], before[1], before[6], before[7], before[8], before[5]]);
+    // "50 N 100 W" is a street address in some towns: ask for a decimal point,
+    // a degree sign or minutes before calling it a position.
+    if (!m || !(/[.°º'’′]/.test(q) || m[2] || m[6])) return null;
+    const deg = (d, min, sec, neg) => {
+      if (Number(min || 0) >= 60 || Number(sec || 0) >= 60) return NaN;
+      return Number(((neg ? -1 : 1) * (Number(d) + Number(min || 0) / 60 + Number(sec || 0) / 3600)).toFixed(6));
+    };
+    return { lat: deg(m[1], m[2], m[3], m[4] === "S"), lng: deg(m[5], m[6], m[7], m[8] === "W") };
+  }
+
+  // The pin in a Google Maps link, as written: [lat, lng]. The pair after "@" is
+  // the middle of the screen and not the pin, so it is never used, and a link
+  // with two different pins has no answer.
+  function _smapLinkPin(url) {
+    let u = url.replace(/\+/g, " ");
+    try { u = decodeURIComponent(u); } catch (_) { /* read it as pasted */ }
+    const num = "(-?\\d{1,3}(?:\\.\\d+)?)", end = "(?= *(?:[&#(/?]|$))";
+    const pins = [`[?&]q(?:uery)?=(?:loc:)?${num}, ?${num}${end}`, `/search/${num}, ?${num}${end}`, `!3d${num}!4d${num}`]
+      .flatMap((p) => [...u.matchAll(new RegExp(p, "g"))]).map((m) => [m[1], m[2]]);
+    const same = pins.every((p) => Number(p[0]) === Number(pins[0][0]) && Number(p[1]) === Number(pins[0][1]));
+    return pins.length && same ? pins[0] : null;
+  }
+
+  // An MGRS / USNG grid ("10S EG 90309 42188") as { utm, side }, where side is the
+  // width in metres of the square it names. {} for a grid that cannot be right,
+  // null for text that is not a grid.
+  function _smapGridToUtm(text) {
+    const m = text.toUpperCase().match(/^(\d{1,2})\s*([NP-X])\s*([A-HJ-NP-Z])([A-HJ-NP-V])\s*(\d+)(?:\s+(\d+))?$/);
+    if (!m) return null;
+    const zone = Number(m[1]);
+    const half = m[5].length / 2;
+    const [east, north] = m[6] ? [m[5], m[6]] : [m[5].slice(0, half), m[5].slice(half)];
+    // Columns repeat every three zones, eight letters each. Rows repeat every
+    // 2,000 km and start five letters later in even zones; the band says which
+    // repeat, from the lowest northing it reaches.
+    const col = "ABCDEFGHJKLMNPQRSTUVWXYZ".indexOf(m[3]) - ((zone - 1) % 3) * 8;
+    const row = ("ABCDEFGHJKLMNPQRSTUV".indexOf(m[4]) + (zone % 2 ? 0 : 15)) % 20;
+    const low = { N: 0, P: 8, Q: 17, R: 26, S: 35, T: 44, U: 53, V: 62, W: 70, X: 79 }[m[2]] * 1e5;
+    if (east.length !== north.length || east.length < 2 || east.length > 5
+        || zone < 1 || zone > 60 || col < 0 || col > 7) return {};
+    const side = 10 ** (5 - east.length);
+    const e = (col + 1) * 1e5 + Number(east) * side + Math.floor(side / 2);
+    let n = row * 1e5 + Number(north) * side + Math.floor(side / 2);
+    while (n < low) n += 2e6;
+    if (n > low + 1e6 && m[2] !== "X") return {};   // that row is not in that band
+    return { utm: `${zone}${m[2]} ${e}E ${n}N`, side };
+  }
+
+  // A position's easting and northing in a UTM zone, to a few metres.
+  function _smapUtm(p, zone) {
+    const rad = Math.PI / 180, a = 6378137, e2 = 0.00669438, k = 0.9996, f = p.lat * rad;
+    const c = (e2 / (1 - e2)) * Math.cos(f) ** 2, t = Math.tan(f) ** 2;
+    const nu = a / Math.sqrt(1 - e2 * Math.sin(f) ** 2);
+    const x = (p.lng - (zone * 6 - 183)) * rad * Math.cos(f);
+    const arc = a * ((1 - e2 / 4 - 3 * e2 ** 2 / 64) * f - (3 * e2 / 8 + 3 * e2 ** 2 / 32) * Math.sin(2 * f)
+      + (15 * e2 ** 2 / 256) * Math.sin(4 * f));
+    return { e: 500000 + k * nu * (x + (1 - t + c) * x ** 3 / 6),
+             n: k * (arc + nu * Math.tan(f) * x ** 2 / 2) };
+  }
+
+  // The zone for a UTM position typed without one, such as "10S": the zone that
+  // puts it near the LKP. The same numbers one zone over are about 330 miles
+  // away, so two zones never both fit. null = ask, never guess.
+  const _SMAP_ZONE_M = 50000;
+  function _smapZoneNear(e, n, lkp) {
+    if (!lkp) return null;
+    const own = Math.floor((lkp.lng + 180) / 6) + 1;
+    const fits = [own - 1, own, own + 1].map((zone) => ({ zone, at: _smapUtm(lkp, zone) }))
+      .filter((z) => Math.hypot(e - z.at.e, n - z.at.n) <= _SMAP_ZONE_M);
+    if (fits.length !== 1) return null;
+    const lat = lkp.lat + (n - fits[0].at.n) / 111000;
+    return `${fits[0].zone}${"CDEFGHJKLMNPQRSTUVWX"[Math.floor((lat + 80) / 8)]}`;
+  }
+
+  function _smapPosition(latText, lngText, lkp) {
+    const lat = Number(latText), lng = Number(lngText);
+    if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) {
+      return { error: "Latitude must come first, then longitude. Example: 37.26940, -122.03674" };
+    }
+    // Left out more often than not when read over the radio, and without it the
+    // spot is in China. Fine for a team whose LKP is east too.
+    if (typeof lngText === "string" && lng > 0 && !(lkp && lkp.lng > 0)) {
+      return { error: `Longitude needs a minus sign here. Did you mean ${latText}, -${lngText}?` };
+    }
+    return { payload: { lat_lng: { lat, lng } }, mode: "lat_lng" };
+  }
+
+  // Tried in this order: link, grid, UTM, latitude and longitude. Anything else
+  // goes to the address lookup as typed.
+  function _smapParseQuery(raw, lkp) {
+    const q = String(raw || "").trim();
+    if (!q) return { error: "Type an address, a latitude and longitude, or a UTM position." };
+    if (/https?:\/\/|^www\.|\bgoo\.gl\/|^maps\.google\./i.test(q)) {
+      const pin = _smapLinkPin(q);
+      return pin ? _smapPosition(pin[0], pin[1], lkp)
+        : { error: "No pin position in that link. Paste the address or coordinates instead." };
+    }
+    const named = /^(?:utm|mgrs|usng)\b[\s:]*/i;
+    const u = q.replace(named, "").replace(/^zone\s+(?=\d)/i, "").replace(/(\d),(?=\d{3}(?!\d))/g, "$1");
+    const grid = _smapGridToUtm(u);
+    if (grid) {
+      if (!grid.utm) return { error: "That grid position could not be read. Example: 10S EG 90309 42188" };
+      const how = { payload: { utm: grid.utm }, mode: "utm" };
+      if (grid.side >= 100) {
+        how.note = `That grid names a square ${grid.side.toLocaleString("en-US")} m wide, and this is the middle of it.`;
+      }
+      return how;
+    }
+    const zone = "^(?:(\\d{1,2})(?:\\s*([C-HJ-NP-X])\\s*|\\s+))?";
+    const east = "(\\d{5,7}(?:\\.\\d+)?)\\s*m?", north = "(\\d{5,8}(?:\\.\\d+)?)\\s*m?";
+    const utm = u.match(new RegExp(`${zone}${east}E?[\\s,]+${north}N?$`, "i"))
+             || u.match(new RegExp(`${zone}E[\\s:]*${east}[\\s,]+N[\\s:]*${north}$`, "i"));
+    // The server needs the E and N; radio and GPS readouts often leave them out.
+    if (utm && utm[2]) return { payload: { utm: `${utm[1]}${utm[2].toUpperCase()} ${utm[3]}E ${utm[4]}N` }, mode: "utm" };
+    // With no zone letter, two bare numbers must also have a UTM position's
+    // shape, or a pair of ZIP codes would be one.
+    if (utm && (/E.*N/i.test(u) || /^\d{6}\D+\d{7}$/.test(u))) {
+      const near = utm[1] ? null : _smapZoneNear(Number(utm[3]), Number(utm[4]), lkp);
+      if (!near) return { error: "Add the zone. Example: 10S 590309E 4142188N" };
+      return { payload: { utm: `${near} ${utm[3]}E ${utm[4]}N` }, mode: "utm",
+               note: `Zone ${parseInt(near, 10)} assumed from the LKP.` };
+    }
+    if (named.test(q) || /^\d{1,2}\s*[C-HJ-NP-X]\s*\d{5,7}(?:\s*m?E)?$/i.test(u)) {
+      return { error: "A UTM position needs the zone, easting and northing. Example: 10S 590309E 4142188N" };
+    }
+    const bare = q.replace(/^\(|\)$/g, "").trim()
+      .replace(/^lat(?:itude)?(?![a-z])[\s:=]*(.+?)[\s,;]*\blo?ng?(?:itude)?(?![a-z])[\s:=]*(.+)$/i, "$1, $2");
+    // Without a comma both numbers need 3+ decimals, or "10.30 11.45" would
+    // read as a position (same rule as _LATLNG_STAGING_WS_RE in main.py).
+    const m = bare.match(/^(-?\d{1,3}(?:\.\d+)?)°?\s*,\s*(-?\d{1,3}(?:\.\d+)?)°?$/)
+           || bare.match(/^(-?\d{1,3}\.\d{3,})°?\s+(-?\d{1,3}\.\d{3,})°?$/);
+    if (m) return _smapPosition(m[1], m[2], lkp);
+    const c = _smapCompass(bare);   // numbers, not text: its letters already say east or west
+    return c ? _smapPosition(c.lat, c.lng, lkp) : { payload: { address: q }, mode: "address" };
+  }
+
+  // The numbered recommendation lines of a summary, as {n, text}.
+  function _smapRecLines(text) {
+    const section = _stagingSection(String(text || ""));
+    return (section ? section.items : []).map((ln) => {
+      const m = ln.match(/^(\d+)\.\s+(.*)$/);
+      return m ? { n: Number(m[1]), text: m[2].trim() } : null;
+    }).filter(Boolean);
+  }
+
+  // Pair each recommendation with its coordinates by NUMBER. The backend drops
+  // an entry it could not locate but keeps the numbers of the rest, so pairing
+  // by position, or refusing when the counts differ, loses good pins.
+  function _smapPairOcr(text, staging) {
+    const byN = new Map();
+    (Array.isArray(staging) ? staging : []).forEach((s) => {
+      const m = String(s.label || "").match(/^(\d+)\.\s/);
+      if (m && Number.isFinite(s.lat) && Number.isFinite(s.lng)) byN.set(Number(m[1]), s);
+    });
+    return _smapRecLines(text).map((r) => {
+      const s = byN.get(r.n);
+      return { n: r.n, text: r.text,
+               lat: s ? s.lat : null, lng: s ? s.lng : null, type: s ? s.type : "alt" };
+    });
+  }
+
+  const _smapHasPos = (p) => !!p && Number.isFinite(p.lat) && Number.isFinite(p.lng);
+
+  // --- places ---------------------------------------------------------------
+
+  function _smapLkp() {
+    const l = _rawMapData && _rawMapData.lkp;
+    return _smapHasPos(l) ? l : null;
+  }
+
+  // The recommendations as ORIGINALLY ranked. After an override the summary is
+  // renumbered; these numbers are the quality ranking and must not move under
+  // the dispatcher (same reason as _overrideParseRankedRecs).
+  function _smapRecs() {
+    const ta = _smapEl("result-text");
+    const live = _stagingOverrideBackup ? _stagingOverrideBackup.ocrText : (ta ? ta.value : "");
+    const loc = (t) => t.split(" — ")[0].trim();
+    return _smapRecLines(live).map((r) => {
+      const o = _smap.ocr.find((x) => x.n === r.n);
+      // A place typed over by hand no longer sits at the extracted coordinates.
+      const same = !!o && loc(o.text) === loc(r.text);
+      const officer = r.text.includes(_OFFICER_OVERRIDE_LABEL) || (same && o.type === "officer");
+      const rec = { n: r.n, text: r.text, lat: same ? o.lat : null, lng: same ? o.lng : null };
+      // An officer entry the geocoder could not place sits on the LKP, and its
+      // text is an instruction, not an address. _overrideUseRankedRec commits
+      // the LKP address for it, so show that one's link.
+      const swap = _smapHasPos(rec) && _overrideNeedsLkpSubstitution(rec) && _overrideLkpAddress();
+      return Object.assign(rec, _smapDescribe(r.text), {
+        id: `rec-${r.n}`, kind: officer ? "officer" : "rec", badge: String(r.n),
+        address: swap ? swap.address : r.text, swapped: !!swap, whose: swap ? swap.whose : "",
+      });
+    });
+  }
+
+  function _smapSites() {
+    return _CANONICAL_STAGING_FACILITIES.map((f) => ({
+      id: `site-${f.badge}`, kind: "site", badge: f.badge, title: f.label, sub: f.sub, details: "",
+      address: f.commit, lat: f.lat, lng: f.lng, mode: "facility",
+    }));
+  }
+
+  function _smapPlaces() {
+    const recs = _smapRecs();
+    const all = recs.concat(_smap.found, _smapSites());
+    // The place in force stays on the map after the search that found it is gone.
+    if (_smap.used && !all.some((p) => p.id === _smap.used.id)) {
+      all.splice(recs.length, 0, Object.assign({}, _smap.used, { badge: "✓" }));
+    }
+    const lkp = _smapLkp();
+    const currentId = _smap.used ? _smap.used.id : (recs.length ? recs[0].id : null);
+    all.forEach((p) => {
+      p.distM = lkp ? _smapDistanceM(lkp, p) : null;
+      p.inUse = p.id === currentId;
+      // Nothing chosen yet: Slack still sends the officer's words as written.
+      // The LKP address goes out only once this entry is committed.
+      // What was sent, not what the LKP line says after a later edit.
+      if (_smap.used && p.inUse) { p.address = _smap.used.address; p.swapped = _smap.used.swapped; }
+      p.asWritten = !!(p.inUse && p.swapped && !_smap.used);
+      if (p.asWritten) { p.lkpAddress = p.address; p.address = p.text; p.swapped = false; }
+    });
+    return all;
+  }
+
+  // --- actions --------------------------------------------------------------
+
+  // Without the map picture there is nothing to tap.
+  function _smapTap(withMap, without) {
+    return _smapEl("smap").classList.contains("smap-nomap") ? without : withMap;
+  }
+
+  function _smapIdle() {
+    return `Choose ${_smapTap("a pin or a row, search, or tap a spot on the map", "a row, or search")}. Staging changes only when you choose Use this staging.`;
+  }
+
+  function _smapSay(message, level) {
+    _smap.status = message ? { message, level: level || "is-info" } : null;
+    const el = _smapEl("smap-status");
+    if (!el) return;
+    el.className = "smap-status " + (message ? (level || "is-info") : "is-info is-idle");
+    el.textContent = message || _smapIdle();
+  }
+
+  // The name to show for the place in force: what responders get, which for an
+  // officer entry that is not an address is the LKP's address.
+  const _smapSentName = (p) => (p.swapped ? p.address : p.title);
+
+  function _smapUse(place) {
+    // Not held back by a search in progress: a slow connection must not stop
+    // the dispatcher choosing a place that is already listed.
+    if (_overrideLocked || !_smapHasPos(place)) return;
+    if (place.asWritten) place = Object.assign({}, place, { address: place.lkpAddress, swapped: true, asWritten: false });
+    _smap.picks += 1;
+    const retyped = _overrideListRetyped(_smapEl("result-text").value, _stagingOverrideBackup);
+    _smap.used = place;
+    _smap.selectedId = place.id;
+    if (place.kind === "rec" || place.kind === "officer") {
+      _overrideUseRankedRec({ text: place.text, lat: place.lat, lng: place.lng, n: place.n });
+    } else {
+      _overrideCommit({ address: place.address, lat: place.lat, lng: place.lng },
+                      null, place.mode,
+                      { label: place.via, cityNote: place.cityNote || "" });
+    }
+    _smapSayUsed(place, retyped ? ` ${_SMAP_RETYPED}` : "");
+  }
+
+  const _SMAP_RETYPED = "The recommendations list was rebuilt, so changes typed in it are gone.";
+
+  function _smapSayUsed(place, more) {
+    const clash = _overrideSlackClash();
+    _smap.clash = !!clash;
+    if (clash) _smapSay(_overrideClashText(clash), "is-error");
+    else _smapSay(`Staging is now ${_smapSentName(place)}. The summary, the Slack link and CalTopo use it.${more || ""}`,
+                  more ? "is-warn" : "is-success");
+  }
+
+  function _smapUndo() {
+    if (_overrideLocked) return;
+    _smap.selectedId = null;
+    const ta = _smapEl("result-text");
+    const retyped = _overrideListRetyped(ta.value, _stagingOverrideBackup);
+    _overrideRevertTextareaAndMapData();
+    _overrideResetUI();
+    _smap.clash = false;
+    const now = _stagingSnapshotOf(ta.value);
+    const back = now.rec || now.line ? "The original staging is back." : "Your choice is removed, so there is no staging yet.";
+    if (retyped) _smapSay(`${back} ${_SMAP_RETYPED} Your other edits are kept.`, "is-warn");
+    else _smapSay(`${back} Your other edits to the summary are kept.`, "is-info");
+    if (document.activeElement === document.body) _smapEl("smap-card").focus({ preventScroll: true });
+  }
+
+  // Search, tapped spot and "Search this area" all come here. `how`:
+  //   { payload, mode, note, via, title, area }
+  const _SMAP_LOOKUP_MS = 30000;
+  const _SMAP_LOCKED = "Staging is locked because you started a dispatch step.";
+
+  // A house number or a coordinate: something a maps app finds without guessing.
+  // Unlike _overrideTextIsNavigable, a park's name alone does not pass.
+  function _smapIsExact(text) {
+    return /^\s*-?\d{1,3}\.\d+\s*,\s*-?\d{1,3}\.\d+/.test(text)
+      || text.split(/[,:]/).some((part) => /^\d+[A-Za-z]?(?:-\d+)?\s+\S/.test(part.trim()));
+  }
+
+  function _smapFind(text) {
+    const how = _smapParseQuery(text, _smapLkp());
+    if (how.error) {
+      _smap.selectedId = null;   // or the last search's answer is one click from use
+      _smapSay(how.error, "is-error");
+      _smapRefresh();
+      return;
+    }
+    _smapEl("smap-query").blur();
+    _smapLookup(how);
+  }
+
+  async function _smapLookup(how) {
+    if (_overrideLocked || _smap.busy) return;
+    if (!idToken) { _smapSay("You are not signed in. Sign in, then search again.", "is-error"); return; }
+    const seq = ++_smap.seq;
+    const lkp = _smapLkp();
+    const body = Object.assign({}, how.payload);
+    if (lkp) body.lkp = { lat: lkp.lat, lng: lkp.lng };
+    const chosen = _smap.picks;
+    _smap.busy = true;
+    _smapSay(how.area ? "Searching this area…" : "Searching…");
+    _smapRefresh();
+    let result = null, problem = null;
+    try {
+      const resp = await fetch(`${BACKEND_URL}/apply-staging-override`, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${idToken}`,
+          "Content-Type": "application/json",
+          "X-OIDC-Nonce": _oidcNonce,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout ? AbortSignal.timeout(_SMAP_LOOKUP_MS) : undefined,
+      });
+      // An error page may not be JSON; the status alone is enough for the message.
+      const data = await resp.json().catch((e) => { if (resp.ok) throw e; return {}; });
+      if (resp.ok) result = data;
+      else problem = _smapProblem(_httpError(resp, data), how.mode);
+    } catch (e) {
+      problem = e && e.name === "TimeoutError"
+        ? "Search not done: no answer after 30 seconds. Search again, or use a place in the list."
+        : "Search not done: no connection to the app. Check your connection, then search again.";
+    }
+    if (seq !== _smap.seq) return;   // the form was cleared while this was in flight
+    _smap.busy = false;
+    // Someone who picked a place while waiting keeps it.
+    const moved = _smap.picks !== chosen;
+    if (problem) {
+      // Or the last search's answer stays selected, one click from being used
+      // for the search that just failed.
+      if (!moved && !how.area) _smap.selectedId = null;
+      _smapSay(problem, "is-error");
+      _smapRefresh();
+    } else {
+      try { _smapTakeResult(result, how, moved); } catch (e) { _smapFail(e); }
+    }
+    if (document.activeElement === document.body && !_smap.touch) _smapEl("smap-query").focus({ preventScroll: true });
+  }
+
+  function _smapProblem(err, mode) {
+    const away = _turnedAwayMessage("Search not done", err);
+    if (away) return away;
+    if (err.status === 422) {
+      return `That address was not found. ${_smapTap("Add the city, check the spelling, or tap the spot on the map.", "Add the city or check the spelling.")}`;
+    }
+    if (err.status === 400) {
+      return mode === "utm"
+        ? "That UTM position could not be read. Example: 10S 590309E 4142188N"
+        : "That search could not be read. Type an address, a latitude and longitude, or a UTM position.";
+    }
+    return "Search not done: the app had a problem. Try again. You can still use any place in the list.";
+  }
+
+  function _smapNext() {
+    const p = _smapPlaces().find((q) => q.id === _smap.selectedId);
+    return p && p.inUse ? " It is already the staging." : " Nothing changes until you choose Use this staging.";
+  }
+
+  function _smapTakeResult(result, how, moved) {
+    const primary = result.primary || {};
+    const listed = _smapRecs().concat(_smapSites()).filter(_smapHasPos);
+    const places = [];
+    const add = (p) => {
+      p.badge = String.fromCharCode(65 + places.length);
+      p.id = `found-${p.lat},${p.lng}-${p.address}`;
+      p.kind = "found";
+      places.push(p);
+    };
+    // "Richey Center" typed here resolves to the right place, but those WORDS
+    // send a responder's phone 24 km away (#646). A search that lands on a
+    // known site selects the site, which carries its street address.
+    const site = how.mode === "address"
+      ? _smapSites().find((s) => _smapDistanceM(s, primary) < 60) : null;
+    if (!how.area && !site && _smapHasPos(primary)) {
+      const coord = how.mode !== "address";
+      add({ title: coord ? (how.title || "Position you entered") : primary.address,
+            sub: coord ? primary.address : "",
+            details: "", address: primary.address, lat: primary.lat, lng: primary.lng,
+            mode: how.mode, via: how.via, cityNote: result.city_correction_note || "", anchor: true });
+    }
+    let repeats = 0;
+    (result.nearby || []).forEach((n) => {
+      if (!_smapHasPos(n)) return;
+      // A recommendation found again would be a second pin on the same spot.
+      if (listed.some((r) => _smapDistanceM(r, n) < 15)) { repeats += 1; return; }
+      // "<name>, <address>", and a name can hold a comma, so cut at the house
+      // number when there is one.
+      const num = n.display.search(/,\s*\d/);
+      const cut = num === -1 ? n.display.indexOf(",") : num;
+      add({ title: cut === -1 ? n.display : n.display.slice(0, cut),
+            sub: cut === -1 ? "" : n.display.slice(cut + 1).trim(),
+            details: "", address: n.display, lat: n.lat, lng: n.lng,
+            mode: how.mode, via: how.area ? "map search" : "nearby place" });
+    });
+    const keep = _smap.selectedId;
+    _smap.found = places;
+    _smap.selectedId = moved ? keep : site ? site.id : places.length ? places[0].id : keep;
+    const more = places.length - (places.length && places[0].anchor ? 1 : 0);
+    const old = repeats ? ` ${repeats} already in the list.` : "";
+    const div = result.lkp_divergence;
+    const city = result.resolved_locality ? ` in ${result.resolved_locality}` : "";
+    const range = result.search_radius_m || _SMAP_AREA_MIN_M;
+    const bare = result.nearby_without_address
+      ? ` ${result.nearby_without_address} more ${result.nearby_without_address === 1 ? "has" : "have"} no street address${_smapTap(": tap the spot on the map to use one", "")}.` : "";
+    const note = how.note ? ` ${how.note}` : "";
+    const down = result.nearby_ok === false
+      ? " Nearby places could not be looked up, so there may be some. Search again to retry." : "";
+    if (how.area) {
+      _smapSay(down ? `Search not done.${down}`
+                    : more ? `${more} new ${more === 1 ? "place" : "places"} in this area.${old}${bare}`
+                    : `No new places with a street address in this area.${old}${bare || " Tap any spot to use it."}`,
+               more ? "is-info" : "is-warn");
+    } else if (site) {
+      _smapSay(`That is ${site.title}.${_smapNext()}`, "is-info");
+    } else if (div) {
+      _smapSay(`⚠ Found${city}, but it is ${div.distance_mi} mi (${div.distance_km} km) from the LKP. `
+        + `Check that both are right. You can still use it.${note}${down}`, "is-warn");
+    } else {
+      _smapSay((down ? `${how.via ? "Pin placed" : "Found"}${city}.${down}`
+        : `${how.via ? "Pin placed" : "Found"}${city}, with ${more || "no"} other ${more === 1 ? "place" : "places"} within ${range} m.${old}${bare}`)
+        + note + _smapNext(), down ? "is-warn" : "is-info");
+    }
+    _smapRefresh();
+    // Leave the view alone when the answer is already in it: a map that jumps
+    // after a tap loses the spot the dispatcher was looking at.
+    const view = _smap.map && _smap.map.getBounds();
+    const show = site ? [site] : places;
+    if (!show.length || !view || moved) return;
+    const away = !show.every((p) => view.contains([p.lat, p.lng]));
+    // Still zoomed out from an earlier far search: the answer is one pile of pins.
+    const lost = !how.area && !how.via && _smap.map.getZoom() < _smapFrameZoom(show) - 2;
+    if (away || lost) _smapFrame(show);
+  }
+
+  function _smapSearchArea() {
+    const m = _smap.map;
+    if (!m) return;
+    const c = m.getCenter();
+    const b = m.getBounds();
+    const half = Math.min(
+      _smapDistanceM(c, { lat: b.getNorth(), lng: c.lng }),
+      _smapDistanceM(c, { lat: c.lat, lng: b.getEast() }));
+    const radius = Math.round(Math.max(_SMAP_AREA_MIN_M, Math.min(_SMAP_AREA_MAX_M, half)));
+    _smapEl("smap-area").hidden = true;
+    _smap.lastArea = c;
+    _smapLookup({ payload: { lat_lng: { lat: c.lat, lng: c.lng }, radius_m: radius },
+                  mode: "lat_lng", area: true });
+  }
+
+  function _smapSelect(id, fromMap) {
+    _smap.picks += 1;
+    _smap.selectedId = id;
+    _smapRefresh();
+    const p = _smapPlaces().find((x) => x.id === id);
+    if (!fromMap && _smapHasPos(p) && _smap.map) {
+      const inner = _smap.map.getBounds().pad(-0.12);
+      if (!inner.contains([p.lat, p.lng])) _smapFrame([p]);
+    }
+    // One column: the map and the card are above the list, out of sight.
+    if (!fromMap && window.matchMedia("(max-width: 700px)").matches) {
+      _smapEl(_smap.map ? "smap-mapwrap" : "smap-card").scrollIntoView({ block: "start" });
+    }
+    if (fromMap) {
+      const list = _smapEl("smap-list");
+      const row = list && list.querySelector(".is-selected");
+      if (row) {   // scroll the list only, never the page
+        const top = row.offsetTop - list.offsetTop;
+        if (top < list.scrollTop + 30 || top + row.offsetHeight > list.scrollTop + list.clientHeight) {
+          list.scrollTop = top - 60;
+        }
+      }
+    }
+  }
+
+  // --- drawing: list, card, current-staging bar -------------------------------
+
+  function _smapRenderNow(places) {
+    const box = _smapEl("smap-now");
+    const cur = places.find((p) => p.inUse);
+    const text = _smapNode("div", "smap-now-text");
+    if (cur) {
+      text.append("Staging: ", _smapNode("b", "", _smapSentName(cur)));
+      const bits = [];
+      if (cur.sub && !cur.swapped) bits.push(cur.sub);
+      if (cur.distM != null) bits.push(`${_smapDistanceText(cur.distM)} from the LKP`);
+      text.append(_smapNode("span", "", bits.join(" · ")));
+      if (_smapTypedOver()) {
+        text.append(_smapNode("span", "is-warn",
+          _smap.clash ? "Slack would send a different place. The message below says which line to fix."
+            : "Staging was typed over in the summary, so the dispatch buttons will stop. Undo that edit, or choose another place here."));
+      } else if (!_smapHasPos(cur)) {
+        // CalTopo's red marker goes to the first entry that HAS coordinates.
+        text.append(_smapNode("span", "is-warn",
+          "This place is not on the map, so CalTopo will not mark it. Select Find on the map, or choose another place."));
+      } else if (cur.asWritten) {
+        text.append(_smapNode("span", "is-warn",
+          `These words are not an address. Select Use the ${cur.whose} address, or choose another place.`));
+      }
+    } else {
+      text.append(_smapNode("b", "", "No staging yet."), _smapTap(" Search, or tap a spot on the map.", " Search for a place."));
+    }
+    box.replaceChildren(text);
+    if (_dispatcherStagingOverride) {
+      const undo = _smapNode("button", "smap-btn", "Back to original");
+      undo.type = "button";
+      undo.id = "smap-undo";
+      undo.disabled = _overrideLocked;
+      undo.addEventListener("click", _smapUndo);
+      box.append(undo);
+    }
+  }
+
+  function _smapKindClass(p) { return p.inUse ? "is-inuse" : `is-${p.kind}`; }
+
+  function _smapRenderList(places) {
+    const list = _smapEl("smap-list");
+    const scroll = list.scrollTop;
+    const focused = document.activeElement && list.contains(document.activeElement)
+      ? document.activeElement.dataset.id : null;
+    const group = (title, items) => {
+      if (!items.length) return [];
+      return [_smapNode("h4", "", title)].concat(items.map((p) => {
+        const row = _smapNode("button", "smap-row");
+        row.type = "button";
+        row.dataset.id = p.id;
+        if (p.id === _smap.selectedId) { row.classList.add("is-selected"); row.setAttribute("aria-current", "true"); }
+        const text = _smapNode("span", "smap-row-text", p.title);
+        if (p.inUse) text.append(_smapNode("small", "is-use", "Staging now"));
+        if (p.kind === "officer") text.append(_smapNode("small", "", "Officer's choice"));
+        if (p.sub) text.append(_smapNode("small", "", p.sub));
+        if (!_smapHasPos(p)) text.append(_smapNode("small", "is-use", "Not on the map"));
+        row.append(_smapNode("span", `smap-badge ${_smapKindClass(p)}`, p.badge), text);
+        if (p.distM != null) {
+          // Miles only: the row is for comparing, the card has the kilometres.
+          row.append(_smapNode("span", `smap-row-far${p.distM > _SMAP_FAR_M ? " is-warn" : ""}`,
+            _smapDistanceText(p.distM).split(" (")[0]));
+        }
+        row.addEventListener("click", (e) => {
+          _smapSelect(p.id);
+          // detail 0 = Enter or Space. "Use this staging" is 15 tab stops back.
+          if (e && e.detail === 0) _smapEl("smap-card").focus({ preventScroll: true });
+        });
+        row.addEventListener("mouseenter", () => _smapHover(p.id, true));
+        row.addEventListener("mouseleave", () => _smapHover(p.id, false));
+        return row;
+      }));
+    };
+    const of = (...kinds) => places.filter((p) => kinds.includes(p.kind));
+    list.replaceChildren(
+      ...group("Search results", of("found")),
+      ...group("Recommended", of("rec", "officer")),
+      ...group("SAR sites", of("site")));
+    list.scrollTop = scroll;
+    if (focused) {
+      const again = [...list.querySelectorAll(".smap-row")].find((r) => r.dataset.id === focused);
+      if (again) again.focus({ preventScroll: true });
+    }
+  }
+
+  function _smapLink(label, href) {
+    const a = _smapNode("a", "smap-btn", label);
+    a.href = href;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    return a;
+  }
+
+  function _smapRenderCard(places) {
+    const card = _smapEl("smap-card");
+    const p = places.find((x) => x.id === _smap.selectedId);
+    if (!p) {
+      card.replaceChildren(_smapNode("p", "", "Choose a place in the list or on the map to see its details."));
+      return;
+    }
+    const out = [_smapNode("h3", "", p.title)];
+    if (p.sub) out.push(_smapNode("p", "", p.sub));
+    if (p.distM != null) {
+      const far = p.distM > _SMAP_FAR_M;
+      out.push(_smapNode("p", far ? "is-warn" : "",
+        `${far ? "⚠ " : ""}${_smapDistanceText(p.distM)} from the LKP, straight line`));
+    } else if (_smapHasPos(p)) {
+      out.push(_smapNode("p", "", "Distance unknown: the LKP is not on the map."));
+    }
+    if (p.kind === "officer") out.push(_smapNode("p", "", "The officer wrote this location on the form."));
+    if (p.asWritten) {
+      out.push(_smapNode("p", "is-warn",
+        "These words are not an address, and responders' phones will search for them as written. " +
+        `The ${p.whose} address is ${p.lkpAddress}`));
+    } else if (p.swapped) {
+      out.push(_smapNode("p", "is-warn",
+        `The officer's words are not an address, so responders get the ${p.whose} address: ${p.address}`));
+    } else if (!_smapIsExact(_smapLinkText(p.address))) {
+      out.push(_smapNode("p", "is-warn",
+        `No street number. Responders' phones search for "${_smapLinkText(p.address)}", so open Google Maps to check where that leads.`));
+    }
+    if (p.details) out.push(_smapNode("p", "", `Estimate, not checked: ${p.details}`));
+
+    const acts = _smapNode("div", "smap-card-actions");
+    if (p.inUse) acts.append(_smapNode("span", "smap-inuse", "Staging now"));
+    if (_smapHasPos(p) && (!p.inUse || p.asWritten)) {
+      const use = _smapNode("button", "smap-btn is-primary",
+        p.asWritten ? `Use the ${p.whose} address` : "Use this staging");
+      use.type = "button";
+      use.id = "smap-use";
+      use.disabled = _overrideLocked;
+      // Looked up again: the summary may have been edited since this was drawn.
+      use.addEventListener("click", () => _smapUse(_smapPlaces().find((x) => x.id === p.id)));
+      acts.append(use);
+    } else if (!_smapHasPos(p)) {
+      const find = _smapNode("button", "smap-btn is-primary", "Find on the map");
+      find.type = "button";
+      find.disabled = _overrideLocked || _smap.busy;
+      find.addEventListener("click", () => {
+        const q = _smapLinkText(p.address);
+        _smapEl("smap-query").value = q;
+        _smapFind(q);
+      });
+      acts.append(find);
+    }
+    if (p.inUse && _dispatcherStagingOverride) {
+      // On a phone the bar that confirms the choice is scrolled off the top.
+      if (!_smapTypedOver()) out.push(_smapNode("p", "smap-phone-only", "The summary, the Slack link and CalTopo use this place."));
+      const undo = _smapNode("button", "smap-btn smap-phone-only", "Back to original");
+      undo.type = "button";
+      undo.disabled = _overrideLocked;
+      undo.addEventListener("click", _smapUndo);
+      acts.append(undo);
+    }
+    if (_smapHasPos(p) && _smap.map) {
+      const air = _smapNode("button", "smap-btn", "Aerial view");
+      air.type = "button";
+      air.addEventListener("click", () => _smapCloseUp(p));
+      acts.append(air);
+    }
+    acts.append(_smapLink("Google Maps", _smapGoogleUrl(p.address)));
+    if (_smapHasPos(p)) {
+      const at = `${p.lat},${p.lng}`;
+      acts.append(
+        _smapLink("Google satellite",
+          `https://www.google.com/maps/@?api=1&map_action=map&center=${encodeURIComponent(at)}&zoom=19&basemap=satellite`),
+        _smapLink("Street View",
+          `https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=${encodeURIComponent(at)}`));
+    }
+    out.push(acts);
+    if (_overrideLocked) {
+      out.push(_smapNode("p", "", _SMAP_LOCKED));
+    }
+    // Redrawing drops keyboard focus to the top of the page. Keep it here.
+    const had = document.activeElement && card.contains(document.activeElement)
+      ? document.activeElement.textContent : null;
+    card.replaceChildren(...out);
+    if (had) {
+      const again = [...acts.querySelectorAll(".smap-btn")].find((b) => b.textContent === had && !b.disabled);
+      (again || card).focus({ preventScroll: true });
+    }
+  }
+
+  function _smapTypedOver() {
+    return _stagingDivergedFrom(_stagingWrittenByTurbo, _smapEl("result-text").value);
+  }
+
+  function _smapRefresh() {
+    if (!_smap.on) return;
+    try {
+      // A revert from outside the map (Clear, a new form) drops the override.
+      if (!_dispatcherStagingOverride) _smap.used = null;
+      if (_overrideLocked) _smapSay(_SMAP_LOCKED, "is-info");
+      else if (_smap.status && _smap.status.message === _SMAP_LOCKED) _smapSay("");
+      if (_smap.clash && !_overrideLocked && _smap.used && !_overrideSlackClash()) {
+        _stagingWrittenByTurbo.clash = "";
+        _smapSayUsed(_smap.used);
+      }
+      // "Staging is now X" stops being true once X is typed over.
+      if (_smap.status && _smap.status.level === "is-success" && _smapTypedOver()) _smapSay("");
+      const places = _smapPlaces();
+      if (!places.some((p) => p.id === _smap.selectedId)) {
+        const cur = places.find((p) => p.inUse);
+        _smap.selectedId = cur ? cur.id : null;
+      }
+      _smapRenderNow(places);
+      _smapRenderList(places);
+      _smapRenderCard(places);
+      const off = _overrideLocked || _smap.busy;
+      _smapEl("smap-query").disabled = _overrideLocked;
+      _smapEl("smap-find").disabled = off;
+      _smapEl("smap-area").disabled = off;
+      _smapDrawPins(places);
+    } catch (e) {
+      _smapFail(e);
+    }
+  }
+
+  // --- drawing: the map -------------------------------------------------------
+
+  // Push overlapping pins apart so every number can be read. `pts` are screen
+  // positions; returns how far to draw each pin from its true position.
+  function _smapSpread(pts, gap = 27) {
+    // Each pin takes the nearest free spot at or above its true position.
+    // Never below it: the LKP label hangs there. Worked out in list order, so
+    // selecting a place does not make the pins jump.
+    const placed = [];
+    const room = (x, y) => Math.min(...placed.map((q) => Math.hypot(q.x - x, q.y - y)), Infinity);
+    return pts.map((p) => {
+      let best = { x: 0, y: 0 }, most = room(p.x, p.y);
+      for (let r = 14; r <= 63 && most < gap; r += 7) {
+        for (let k = 0; k <= 12 && most < gap; k += 1) {
+          // Straight up first, then further to each side.
+          const a = -Math.PI / 2 + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * Math.PI / 12;
+          const x = Math.round(r * Math.cos(a)), y = Math.round(r * Math.sin(a));
+          const free = room(p.x + x, p.y + y);
+          if (free > most) { most = free; best = { x, y }; }
+        }
+      }
+      placed.push({ x: p.x + best.x, y: p.y + best.y });
+      return best;
+    });
+  }
+
+  function _smapPinIcon(p, off) {
+    const outer = _smapNode("div");
+    if (off.x || off.y) {
+      const lead = _smapNode("div", "smap-lead");
+      lead.style.width = `${Math.hypot(off.x, off.y)}px`;
+      lead.style.transform = `rotate(${Math.atan2(off.y, off.x)}rad)`;
+      outer.append(lead);
+    }
+    const shift = _smapNode("div");
+    shift.style.transform = `translate(${off.x}px, ${off.y}px)`;
+    const box = _smapNode("div", `smap-pin ${_smapKindClass(p)}`
+      + (p.id === _smap.selectedId ? " is-selected" : ""));
+    box.append(_smapNode("i"), _smapNode("span", "", p.badge));
+    shift.append(box);
+    outer.append(shift);
+    return L.divIcon({ className: "smap-marker", html: outer, iconSize: [44, 48], iconAnchor: [22, 46] });
+  }
+
+  function _smapNearestFace(faces, tap) {
+    const far = (f) => Math.hypot(f.x - tap.x, f.y - tap.y);
+    return faces.reduce((a, b) => (far(b) < far(a) ? b : a)).id;
+  }
+
+  function _smapDrawPins(places) {
+    if (!_smap.map) return;
+    _smap.pins.clearLayers();
+    _smap.pinById = new Map();
+    const lkp = _smapLkp();
+    const home = _rawMapData && _rawMapData.residence;
+    const homeAtLkp = lkp && _smapHasPos(home) && _smapDistanceM(lkp, home) < 30;
+    const flag = (at, text, cls, title) => {
+      const el = _smapNode("div", "smap-flagbox");
+      el.append(_smapNode("div", `smap-flag ${cls}`, text));
+      L.marker([at.lat, at.lng], {
+        icon: L.divIcon({ className: "", html: el, iconSize: [0, 0], iconAnchor: [0, 0] }),
+        interactive: false, keyboard: false, title, zIndexOffset: -1000,
+      }).addTo(_smap.pins);
+    };
+    if (lkp) flag(lkp, homeAtLkp ? "LKP and home" : "LKP", "", "Last known position");
+    if (_smapHasPos(home) && !homeAtLkp) flag(home, "Home", "is-res", "Subject's residence");
+    const shown = places.filter(_smapHasPos);
+    const at = shown.map((p) => _smap.map.latLngToLayerPoint([p.lat, p.lng]));
+    const off = _smapSpread(at, _smap.touch || window.matchMedia("(max-width: 700px)").matches ? 32 : 27);
+    // The middle of each pin as drawn. The boxes that take the tap overlap and
+    // sit at the true positions, so the one on top is often not the one seen.
+    const faces = shown.map((p, i) => ({ id: p.id, x: at[i].x + off[i].x, y: at[i].y + off[i].y - 23 }));
+    shown.forEach((p, i) => {
+      const mk = L.marker([p.lat, p.lng], {
+        icon: _smapPinIcon(p, off[i]),
+        title: p.title,
+        alt: `${p.badge}, ${p.title}${p.inUse ? ", staging now" : ""}`,
+        zIndexOffset: p.id === _smap.selectedId ? 2000 : p.inUse ? 1000 : 0,
+        // The list is the keyboard route; 12 more tab stops would bury Step 3.
+        keyboard: false,
+      });
+      mk.on("click", (e) => {
+        clearTimeout(_smap.tapTimer);
+        const tap = e.originalEvent && _smap.map.mouseEventToLayerPoint(e.originalEvent);
+        _smapSelect(tap ? _smapNearestFace(faces, tap) : p.id, true);
+      });
+      mk.on("mouseover", () => _smapHover(p.id, true));
+      mk.on("mouseout", () => _smapHover(p.id, false));
+      mk.addTo(_smap.pins);
+      _smap.pinById.set(p.id, mk);
+    });
+  }
+
+  function _smapHover(id, on) {
+    const mk = _smap.pinById && _smap.pinById.get(id);
+    const el = mk && mk.getElement();
+    const pin = el && el.querySelector(".smap-pin");
+    if (pin) pin.classList.toggle("is-hover", on);
+    document.querySelectorAll("#smap-list .smap-row").forEach((r) => {
+      if (r.dataset.id === id) r.classList.toggle("is-hover", on);
+    });
+  }
+
+  // Frame the LKP with `places`, or with the recommendations. The SAR sites are
+  // left out of the default frame: they can be 30 km away.
+  const _SMAP_PAD = { paddingTopLeft: [50, 70], paddingBottomRight: [50, 40] };
+
+  function _smapFrameZoom(places) {
+    const lkp = _smapLkp();
+    const pts = places.map((p) => [p.lat, p.lng]);
+    if (lkp) pts.push([lkp.lat, lkp.lng]);
+    return Math.min(17, _smap.map.getBoundsZoom(pts, false, [100, 110]));
+  }
+
+  // Everything drawn, but for a mutual aid search the two home sites are a
+  // county away and would shrink the rest to one dot.
+  function _smapShowAll() {
+    _smapFrame(_smapPlaces().filter((p) => p.kind !== "site" || p.inUse || p.distM == null || p.distM < 50000));
+  }
+
+  function _smapFrame(places) {
+    const m = _smap.map;
+    if (!m) return;
+    const lkp = _smapLkp();
+    const show = (places || _smapPlaces().filter((p) => p.inUse || p.kind === "rec" || p.kind === "officer"))
+      .filter(_smapHasPos);
+    const pts = show.map((p) => [p.lat, p.lng]);
+    if (lkp) pts.push([lkp.lat, lkp.lng]);
+    if (!pts.length) _smapSites().forEach((p) => pts.push([p.lat, p.lng]));
+    _smap.moving = true;
+    m.fitBounds(pts, Object.assign({ maxZoom: 17, animate: false }, _SMAP_PAD));
+    _smap.moving = false;
+    _smap.lastArea = m.getCenter();
+    _smapEl("smap-area").hidden = true;
+  }
+
+  // The county tiles that lie under one standard map square, and where each goes
+  // in it. `dense` asks for one level finer, for screens with double the pixels.
+  function _smapCountyTiles(c, dense) {
+    const z = Math.min(20, c.z + (dense ? 1 : 0));
+    const k = 2 ** (z - c.z), half = Math.PI * 6378137, px = 2 * half / 256 / 2 ** z;
+    // Rounded once for the whole level, so neighbouring pieces meet with no gap.
+    const left = c.x * 256 * k + Math.round((-half - _SMAP_COUNTY_ORIGIN.x) / px);
+    const top = c.y * 256 * k + Math.round((_SMAP_COUNTY_ORIGIN.y - half) / px);
+    const out = [];
+    for (let row = Math.floor(top / 256); row * 256 < top + 256 * k; row += 1) {
+      for (let col = Math.floor(left / 256); col * 256 < left + 256 * k; col += 1) {
+        out.push({ url: `${_SMAP_COUNTY_URL}${z}/${row}/${col}`,
+                   x: (col * 256 - left) / k, y: (row * 256 - top) / k, size: 256 / k });
+      }
+    }
+    return out;
+  }
+
+  function _smapCountyLayer() {
+    const Layer = L.GridLayer.extend({
+      createTile(c, done) {
+        const square = document.createElement("div");
+        square.style.overflow = "hidden";
+        const parts = _smapCountyTiles(c, L.Browser.retina);
+        let left = parts.length;
+        const settle = () => { left -= 1; if (!left) done(null, square); };
+        parts.forEach((t) => {
+          const img = document.createElement("img");
+          img.alt = "";
+          img.style.cssText = `position:absolute;left:${t.x}px;top:${t.y}px;width:${t.size}px;height:${t.size}px`;
+          img.onload = settle;
+          img.onerror = () => { img.remove(); settle(); };   // USGS shows through
+          img.src = t.url;
+          square.append(img);
+        });
+        return square;
+      },
+    });
+    const layer = new Layer({ bounds: _SMAP_COUNTY_BOUNDS, maxZoom: 20, zIndex: 2, attribution: _SMAP_COUNTY_CREDIT });
+    layer.on("tileunload", (e) => [...e.tile.children].forEach((img) => {
+      if (!img.complete) img.src = L.Util.emptyImageUrl;   // stop a download nobody will see
+    }));
+    return layer;
+  }
+
+  function _smapEsriLayer(url, onDead) {
+    // A dense screen is asked for one level finer than it draws, and Leaflet
+    // then takes one off maxZoom. Level 19 is the last that covers the US.
+    const dense = L.Browser.retina ? 1 : 0;
+    const layer = L.tileLayer(url, { detectRetina: true, maxNativeZoom: 19 - dense, maxZoom: 20 + dense,
+      zIndex: 2, attribution: _SMAP_ESRI_CREDIT });
+    let good = false, bad = 0;
+    layer.on("tileload", () => { good = true; });
+    // Esri has no close view of a few remote places, so failures count only
+    // while nothing has loaded: that is an expired key, a spent quota or an outage.
+    layer.on("tileerror", () => { bad += 1; if (!good && bad === 4) onDead(); });
+    return layer;
+  }
+
+  function _smapInCounty(p) {
+    const [[s, w], [n, e]] = _SMAP_COUNTY_BOUNDS;
+    return p.lat > s && p.lat < n && p.lng > w && p.lng < e;
+  }
+
+  function _smapSetLayer(name) {
+    const m = _smap.map;
+    if (!m) return;
+    Object.entries(_smap.layers).forEach(([k, l]) => {
+      if (k === name) l.addTo(m); else l.remove();
+    });
+    _smap.layer = name;
+    _smapEl("smap-layer").textContent = name === "streets" ? "Aerial" : "Streets";
+  }
+
+  function _smapCloseUp(p) {
+    _smapSetLayer("aerial");
+    _smap.moving = true;
+    // Close enough to see cars and driveways in Esri's or the county's. The USGS one
+    // has no detail past 16, so closer than 17 only enlarges the blur.
+    _smap.map.setView([p.lat, p.lng], _smap.esri || _smapInCounty(p) ? 18 : 17, { animate: false });
+    _smap.moving = false;
+    _smap.lastArea = _smap.map.getCenter();
+    _smapEl("smap-area").hidden = true;
+    const wrap = _smapEl("smap-mapwrap");
+    if (wrap.getBoundingClientRect().top < 60) wrap.scrollIntoView({ block: "center" });
+  }
+
+  function _smapHint(text) {
+    const h = _smapEl("smap-hint");
+    h.textContent = text;
+    h.classList.add("is-on");
+    clearTimeout(_smap.hintTimer);
+    _smap.hintTimer = setTimeout(() => h.classList.remove("is-on"), 1100);
+  }
+
+  function _smapFull(on) {
+    const box = _smapEl("smap");
+    if (!box) return;
+    box.classList.toggle("smap-full", on);
+    document.body.style.overflow = on ? "hidden" : "";
+    _smapEl("smap-expand").textContent = on ? "Close full screen" : "Full screen";
+    if (_smap.map && _smap.on) {
+      // In the page one finger scrolls the page. Full screen has nothing to
+      // scroll, so one finger moves the map there.
+      if (on || !_smap.touch) _smap.map.dragging.enable(); else _smap.map.dragging.disable();
+      _smap.map.invalidateSize({ animate: false });
+      _smapFrame(null);
+    }
+  }
+
+  function _smapLoadLib() {
+    if (window.L && window.L.map) return Promise.resolve();
+    if (_smap.libPromise) return _smap.libPromise;
+    _smap.libPromise = new Promise((ok, bad) => {
+      const css = document.createElement("link");
+      css.rel = "stylesheet";
+      css.href = `${_SMAP_LIB}.css`;
+      css.onerror = bad;
+      const js = document.createElement("script");
+      js.src = `${_SMAP_LIB}.js`;
+      js.onerror = bad;
+      css.onload = () => document.head.append(js);
+      js.onload = ok;
+      document.head.append(css);
+    }).catch((e) => { _smap.libPromise = null; throw e; });
+    return _smap.libPromise;
+  }
+
+  const _SMAP_CONFIG_MS = 5000;
+  async function _smapConfig() {
+    if (!idToken) return {};
+    try {
+      const resp = await fetch(`${BACKEND_URL}/map-config`, {
+        headers: { "Authorization": `Bearer ${idToken}`, "X-OIDC-Nonce": _oidcNonce },
+        // The app can be busy with another form for 20 seconds. The maps that
+        // need no key are better than a blank box.
+        signal: AbortSignal.timeout ? AbortSignal.timeout(_SMAP_CONFIG_MS) : undefined,
+      });
+      return resp.ok ? await resp.json() : {};
+    } catch (_) { return {}; }
+  }
+
+  async function _smapStartMap() {
+    if (_smap.map) return;
+    const [{ streets_url: streetsUrl, aerial_url: esriUrl }] = await Promise.all([_smapConfig(), _smapLoadLib()]);
+    if (_smap.map) return;
+    const wrap = _smapEl("smap-mapwrap");
+    _smap.touch = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+    const m = L.map("smap-map", {
+      scrollWheelZoom: false, dragging: !_smap.touch, maxZoom: 20, minZoom: 5,
+      // Pinch does this on a touch screen, and the buttons there cover the map.
+      zoomControl: !_smap.touch,
+      worldCopyJump: true,
+    });
+    m.attributionControl.setPrefix('<a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a>');
+    const usgsPhoto = L.tileLayer(_SMAP_AERIAL_URL, { maxNativeZoom: 16, maxZoom: 20, attribution: _SMAP_USGS_CREDIT });
+    const aerialWith = (sharp) => L.layerGroup([usgsPhoto, sharp]);
+    _smap.esri = !!esriUrl;
+    const aerial = aerialWith(!esriUrl ? _smapCountyLayer() : _smapEsriLayer(esriUrl, () => {
+      console.warn("staging map: Esri photo failed, using the county's");
+      _smap.esri = false;
+      _smap.layers.aerial.remove();
+      _smap.layers.aerial = aerialWith(_smapCountyLayer());
+      if (_smap.layer === "aerial") _smapSetLayer("aerial");
+    }));
+    const usgs = L.tileLayer(_SMAP_USGS_STREETS_URL, { maxNativeZoom: 16, maxZoom: 20, attribution: _SMAP_USGS_CREDIT });
+    const streets = streetsUrl
+      // 512-pixel squares, so one covers what four of a usual map's do and is
+      // numbered one level up.
+      ? L.tileLayer(streetsUrl, { tileSize: 512, zoomOffset: -1, maxZoom: 20, attribution: _SMAP_STREETS_CREDIT })
+      : usgs;
+    _smap.layers = { streets, aerial };
+    if (streets !== usgs) {
+      let bad = 0;
+      streets.on("tileerror", () => {
+        bad += 1;
+        // Counted alone, not against good tiles: nothing lies under the streets,
+        // so a missing square is a blank one. A bad key, a spent quota or an
+        // outage: swap the map and say nothing, because the dispatcher still has
+        // streets and has nothing to do about it.
+        if (bad < 4 || _smap.layers.streets === usgs) return;
+        console.warn("staging map: street tiles failed, using USGS");
+        streets.remove();
+        _smap.layers.streets = usgs;
+        if (_smap.layer === "streets") _smapSetLayer("streets");
+      });
+    }
+    m.setView([37.35, -121.9], 11);
+    _smap.pins = L.layerGroup().addTo(m);
+    _smap.map = m;
+    _smapSetLayer("streets");
+
+    // A tap waits a moment, so a double-tap can zoom without dropping a pin.
+    m.on("click", (e) => {
+      clearTimeout(_smap.tapTimer);
+      _smap.tapTimer = setTimeout(() => {
+        const at = e.latlng.wrap();
+        _smapLookup({ payload: { lat_lng: { lat: at.lat, lng: at.lng } }, mode: "lat_lng",
+                      via: "map pin", title: "Spot you chose" });
+      }, 280);
+    });
+    m.on("dblclick", () => clearTimeout(_smap.tapTimer));
+    m.on("zoomend", () => { if (_smap.on) _smapDrawPins(_smapPlaces()); });
+    m.on("moveend", () => {
+      if (_smap.moving || _overrideLocked || !_smap.lastArea) return;
+      const b = m.getBounds();
+      const wide = _smapDistanceM({ lat: m.getCenter().lat, lng: b.getWest() }, { lat: m.getCenter().lat, lng: b.getEast() });
+      _smapEl("smap-area").hidden = m.getZoom() < 13
+        || _smapDistanceM(_smap.lastArea, m.getCenter()) < wide * 0.2;
+    });
+    wrap.addEventListener("wheel", (e) => {
+      const zoom = e.ctrlKey || e.metaKey || _smapEl("smap").classList.contains("smap-full");
+      if (zoom) m.scrollWheelZoom.enable();
+      else {
+        m.scrollWheelZoom.disable();
+        _smapHint(/Mac/.test(navigator.platform) ? "Hold ⌘ and scroll to zoom" : "Hold Ctrl and scroll to zoom");
+      }
+    }, { capture: true, passive: true });
+    wrap.addEventListener("touchmove", (e) => {
+      if (e.touches.length === 1 && !m.dragging.enabled()) _smapHint("Use two fingers to move the map");
+    }, { passive: true });
+    if (window.ResizeObserver) new ResizeObserver(() => m.invalidateSize({ animate: false })).observe(wrap);
+  }
+
+  // --- life cycle -------------------------------------------------------------
+
+  // Something in this code threw. The text controls did this job before the map
+  // and still do, so a dispatcher is never left without a way to set staging.
+  function _smapFail(e) {
+    console.error("staging map stopped:", e);
+    _smap.on = false;
+    // The text controls come back FIRST, and nothing below may throw: this runs
+    // inside the dispatch lock, so an error here would stop the Send button.
+    const panel = _smapEl("staging-override-panel");
+    if (panel) panel.classList.remove("smap-on");
+    [
+      () => _smapFull(false),
+      () => { const c = _smapEl("override-clear-btn"); if (c && _dispatcherStagingOverride) c.style.display = ""; },
+      () => _overrideRenderPickList(),
+    ].forEach((step) => { try { step(); } catch (err) { console.error("staging map fallback:", err); } });
+  }
+
+  // Called when a form has been read: _rawMapData and the summary are in place.
+  async function _smapShow() {
+    try {
+      const panel = _smapEl("staging-override-panel");
+      const seq = ++_smap.seq;
+      Object.assign(_smap, { on: true, found: [], used: null, selectedId: null, busy: false, clash: false });
+      _smap.ocr = _smapPairOcr(_smapEl("result-text").value, _rawMapData && _rawMapData.staging);
+      panel.classList.add("smap-on");
+      panel.open = true;
+      _smapSay("");
+      _smapRefresh();
+      try {
+        await _smapStartMap();
+      } catch (e) {
+        console.error("staging map library did not load:", e);
+        _smapEl("smap").classList.add("smap-nomap");
+        _smapSay("The map did not load. The list, the search and the Google Maps links still work.", "is-warn");
+        return;
+      }
+      if (seq !== _smap.seq && !_smap.on) return;
+      _smapEl("smap").classList.remove("smap-nomap");
+      _smap.map.invalidateSize({ animate: false });
+      _smapRefresh();
+      _smapFrame(null);
+    } catch (e) {
+      _smapFail(e);
+    }
+  }
+
+  function _smapReset() {
+    _smap.seq += 1;
+    clearTimeout(_smap.tapTimer);
+    Object.assign(_smap, { on: false, ocr: [], found: [], used: null, selectedId: null, busy: false });
+    _smapSay("");
+    _smapFull(false);
+    const panel = _smapEl("staging-override-panel");
+    if (panel) panel.classList.remove("smap-on");
+    const q = _smapEl("smap-query");
+    if (q) q.value = "";
+  }
+
+  function _smapWire() {
+    _smapEl("smap-search").addEventListener("submit", (e) => {
+      e.preventDefault();
+      _smapFind(_smapEl("smap-query").value);
+    });
+    _smapEl("smap-layer").addEventListener("click", () =>
+      _smapSetLayer(_smap.layer === "streets" ? "aerial" : "streets"));
+    _smapEl("smap-fit").addEventListener("click", _smapShowAll);
+    _smapEl("smap-area").addEventListener("click", _smapSearchArea);
+    _smapEl("smap-expand").addEventListener("click", () =>
+      _smapFull(!_smapEl("smap").classList.contains("smap-full")));
+    // Leaving the summary box fires "change" between the press and the release of
+    // the click that left it. Redrawing then replaces the button under the mouse,
+    // and the click is lost, so the redraw waits for the release.
+    let pressed = false, owed = false;
+    _smapEl("smap").addEventListener("mousedown", () => { pressed = true; });
+    document.addEventListener("mouseup", () => setTimeout(() => {
+      pressed = false;
+      if (owed) { owed = false; _smapRefresh(); }
+    }, 0));
+    _smapEl("result-text").addEventListener("change", () => {
+      if (pressed) owed = true; else _smapRefresh();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && _smapEl("smap").classList.contains("smap-full")) _smapFull(false);
+    });
+  }
+
+
+  // ---------------------------------------------------------------------------
   // Local visual-mockup mode — auto-fires when the page is NOT served from a
   // real http(s) backend (file://, claude-desktop://, etc.). Seeds sample EB
   // groups/contacts + a known-good OCR text + map data so the gated UI renders
@@ -3535,6 +5181,7 @@
   // tag lives at end-of-body so DOM elements are available. Idempotent — the
   // panel only exists in #results-card, which is hidden until OCR success.
   _overrideWireHandlers();
+  _smapWire();
 
   (function _wireStaleLocalityBannerDismiss() {
     const b = document.getElementById('stale-locality-banner-dismiss');
@@ -3571,6 +5218,7 @@
       _stagingSnapshotRecord();
       _rawOcrText = seededOcr;
       _rawMapData = _SAMPLE_MAP_DATA;
+      _smapShow();
 
       if (typeof renderEverbridgeSlackUI === "function") renderEverbridgeSlackUI();
       const footer = document.getElementById("footer-version");
@@ -3642,7 +5290,9 @@
     lkp: { lat: 37.3741, lng: -122.0421, label: "600 Tradan Dr." },
     residence: null,
     staging: [
-      { name: "Ortega Park, Sunnyvale", lat: 37.3614, lng: -122.0349, officer: false },
+      { label: "1. Ortega Park, Sunnyvale", lat: 37.3614, lng: -122.0349, type: "alt" },
+      { label: "2. Las Palmas Park, Sunnyvale", lat: 37.3657, lng: -122.0372, type: "alt" },
+      { label: "3. Sunnyvale Community Center", lat: 37.3590, lng: -122.0257, type: "alt" },
     ],
   };
 
@@ -3667,6 +5317,7 @@
     document.getElementById("results-card").style.display = "block";
     const mapBtn = document.getElementById("incident-map-btn");
     if (mapBtn) mapBtn.style.display = "inline-flex";
+    _smapShow();
     if (typeof renderEverbridgeSlackUI === "function") renderEverbridgeSlackUI();
     console.info("seedSampleOcr: sample OCR + map data injected.");
   };
@@ -3686,6 +5337,10 @@
   let _rejectedEmail = null; // Email of most recently rejected account (for revoke on retry)
   let _rawOcrText = "";    // Extracted incident text (used by dispatch buttons)
   let _rawMapData = null;  // Structured map_data from /ocr response (used by /create-map)
+  // One more each time the form is cleared or another is chosen. A handler notes
+  // it before waiting and, if it has moved on, leaves the page alone: the answer
+  // belongs to a form that is no longer on screen.
+  let _formSeq = 0;
   let _docUrl    = null;   // Google Doc URL after successful creation (used by gdoc-btn "View" state)
 
   // ---------------------------------------------------------------------------
@@ -3794,6 +5449,19 @@
       }
     }
     return null;
+  }
+
+  // For a send that failed after its form was cleared. Only a refusal from the app
+  // proves nothing went out: a lost answer, a crash or a 409 (the same send is
+  // already under way) can all come after Everbridge has paged the team, and
+  // "not sent" would then have everyone paged twice. A 503 with no text of ours
+  // is Cloud Run's, not a refusal.
+  function _clearedSendMessage(what, err) {
+    const status = (err && err.status) || 0;
+    const refused = (err && err.message === 'form cleared')
+      || (status >= 400 && status < 500 && status !== 409) || (status === 503 && !!err.detail);
+    return refused ? `${what} was NOT sent.`
+      : `${what} may have been sent. The app did not get a clear answer, so check Everbridge before you send it again.`;
   }
 
   // Both dispatch buttons pre-open a blank tab synchronously (Safari only
@@ -3917,7 +5585,7 @@
     document.getElementById("user-info").style.display = "none";
     document.getElementById("auth-screen").style.display = "flex";
     document.getElementById("app-screen").style.display = "none";
-    clearResults();
+    clearForm();   // the file too: Extract would stay off with it still selected
   });
 
   // ---------------------------------------------------------------------------
@@ -4068,6 +5736,7 @@
   submitBtn.addEventListener("click", async () => {
     if (!selectedFile || !idToken) return;
 
+    const form = _formSeq;
     submitBtn.disabled = true;
     document.getElementById("notify-checklist").style.display = "block";
     loadOffCallPanel();
@@ -4087,7 +5756,7 @@
       [38000, "Selecting best staging options…"],
       [48000, "Generating final report — almost done…"],
       [58000, "Still working — should be any second now…"],
-    ].map(([ms, msg]) => setTimeout(() => showStatus("info", msg, true), ms));
+    ].map(([ms, msg]) => setTimeout(() => { if (form === _formSeq) showStatus("info", msg, true); }, ms));
 
     const formData = new FormData();
     formData.append("file", selectedFile);
@@ -4099,6 +5768,7 @@
         body: formData,
       });
       statusTimers.forEach(clearTimeout);
+      if (form !== _formSeq) return;
 
       // PR-J #12: on any error path, hide the "While waiting — notify team
       // leads" checklist.  It was shown unconditionally before the fetch as
@@ -4143,6 +5813,12 @@
 
       // /ocr now returns JSON: { text: "...", map_data: {...} }
       const data = await resp.json();
+      if (form !== _formSeq) return;
+      // Extract can run again without Clear. The last form's override must not
+      // reach this one: "Back to original" would write the OLD summary over it.
+      _stagingOverrideBackup = null;
+      _dispatcherStagingOverride = null;
+      _overrideResetUI();
       _rawOcrText = data.text || "";
       _rawMapData = data.map_data || null;
 
@@ -4165,14 +5841,10 @@
 
       // Show "Create Incident Map" button if we have enough data to build a map
       const incidentMapBtn = document.getElementById("incident-map-btn");
-      if (_rawMapData && (_rawMapData.lkp || _rawMapData.staging?.length)) {
-        incidentMapBtn.style.display = "inline-flex";
-        incidentMapBtn.textContent = "🗺 Create Incident Map";
-        incidentMapBtn.disabled = false;
-        incidentMapBtn._mapUrl = null;  // reset any previous map URL
-      } else {
-        incidentMapBtn.style.display = "none";
-      }
+      incidentMapBtn.textContent = "🗺 Create Incident Map";
+      incidentMapBtn.disabled = false;
+      incidentMapBtn._mapUrl = null;  // reset any previous map URL
+      _showIncidentMapButton();
 
       // Push freshly-extracted city + age into the EB+Slack title and body
       // immediately. Without this, the dispatcher had to toggle a group just
@@ -4181,17 +5853,19 @@
       // _ebResetForNewIncident() until the first selection event fired.
       if (typeof _ebRecomputeTitle === "function") _ebRecomputeTitle();
       if (typeof _ebRecomputeBody === "function") _ebRecomputeBody();
+      _smapShow();
 
       document.getElementById("results-card").scrollIntoView({ behavior: "smooth" });
       showStatus("success", "Extraction complete — review highlighted fields before proceeding.");
 
     } catch (err) {
       statusTimers.forEach(clearTimeout);
+      if (form !== _formSeq) return;
       // PR-J #12: network error also leaves the checklist stale-visible.
       document.getElementById("notify-checklist").style.display = "none";
       showStatus("error", "Network error. Check your connection and try again.");
     } finally {
-      submitBtn.disabled = false;
+      if (form === _formSeq) submitBtn.disabled = false;
     }
   });
 
@@ -4214,7 +5888,9 @@
     }
   });
 
-  document.getElementById("clear-btn").addEventListener("click", () => {
+  document.getElementById("clear-btn").addEventListener("click", clearForm);
+
+  function clearForm() {
     selectedFile = null;
     fileInput.value = "";
     preview.style.display = "none";
@@ -4224,9 +5900,10 @@
     submitBtn.disabled = true;
     clearResults();
     clearStatus();
-  });
+  }
 
   function clearResults() {
+    _formSeq += 1;      // an answer still on its way now belongs to no form
     unlockTextarea();   // Always unlock so the next form starts editable
     document.getElementById("result-text").value = "";
     document.getElementById("results-card").style.display = "none";
@@ -4373,8 +6050,8 @@
   function _stagingGuardBlocks() {
     const ta = document.getElementById("result-text");
     if (!_stagingDivergedFrom(_stagingWrittenByTurbo, ta ? ta.value : "")) return false;
-    alert(
-      "Staging was edited in the summary. Change it with \"Override Staging " +
+    alert(_stagingWrittenByTurbo.clash ||
+      "Staging was edited in the summary. Change it with \"Choose Staging " +
       "Location\" so the map and Slack follow.\n\nTo keep the original staging, undo your " +
       "edit to the \"Staging Area for Resources:\" line or to recommendation 1."
     );
@@ -4421,6 +6098,7 @@
     if (picks) {
       picks.querySelectorAll("button").forEach((b) => { b.disabled = !!locked; });
     }
+    _smapRefresh();
   }
 
   // ---------------------------------------------------------------------------
@@ -4648,6 +6326,7 @@
 
     const btn = document.getElementById('gdoc-btn');
     const origLabel = btn.textContent.trim();
+    const form = _formSeq;
     btn.disabled = true;
 
     // Live elapsed-seconds counter — doc creation + sharing takes 5–15 s;
@@ -4658,6 +6337,7 @@
       const t0 = Date.now();
       btn.textContent = '⏳ Creating doc… (0s)';
       _docTimer = setInterval(() => {
+        if (form !== _formSeq) { stopDocTimer(); return; }
         btn.textContent = `⏳ Creating doc… (${Math.round((Date.now() - t0) / 1000)}s)`;
       }, 1000);
     };
@@ -4692,6 +6372,7 @@
 
     try {
       const driveToken = await getDriveToken();
+      if (form !== _formSeq) return;   // cleared: the box no longer holds this form
       // Token acquired — start elapsed counter and kick off backend call.
       startDocTimer();
       const d = parseOcrResult(document.getElementById('result-text').value || _rawOcrText);
@@ -4714,6 +6395,7 @@
       }
       const { doc_url } = await resp.json();
       stopDocTimer();
+      if (form !== _formSeq) { safeOpen(doc_url); return; }   // made, so show it
       // Write URL back to textarea — replace existing line if present, else append.
       const ta = document.getElementById('result-text');
       const existing = ta.value.replace(/\nIncident Log:.*$/im, '');
@@ -4726,6 +6408,7 @@
       lockTextarea();
     } catch (err) {
       stopDocTimer();
+      if (form !== _formSeq) return;
       btn.textContent = origLabel;
       btn.disabled = false;
       // PR-J #13: log raw err for debugging, surface canned message to dispatcher
@@ -4882,6 +6565,7 @@
     // We'll redirect this window to the real URL once the fetch completes.
     const mapWin = window.open('', '_blank');
 
+    const form = _formSeq;
     btn.disabled = true;
     btn.textContent = "⏳ Creating map…";
 
@@ -4937,6 +6621,7 @@
         const rawBody = await resp.text();
         let staleDetail = {};
         try { staleDetail = (JSON.parse(rawBody) || {}).detail || {}; } catch (_) {}
+        if (form !== _formSeq) throw new Error('form cleared');   // nothing was made
 
         if (staleDetail.code === 'stale_locality_map') {
           // The blank tab already stole focus; make it say so instead of
@@ -4946,6 +6631,7 @@
             `${staleDetail.message}\n\nNo map has been created yet.`,
             'Create map anyway'
           );
+          if (form !== _formSeq) throw new Error('form cleared');
           if (!proceed) {
             _showStaleLocalityBanner(
               `⚠ Map not created — the location resolved to "${staleDetail.locality || ''}" ` +
@@ -4981,6 +6667,12 @@
 
       const result = await resp.json();
       const mapUrl = result.map_url;
+      if (form !== _formSeq) {
+        // The map exists and only a person can delete it, so still show it.
+        safeOpen(mapUrl, { window: mapWin });
+        _maybeCloseDeepLinkWindow(mapWin);
+        return;
+      }
 
       // Store URL on button so subsequent clicks just open without re-creating
       btn._mapUrl = mapUrl;
@@ -5023,8 +6715,11 @@
 
     } catch (err) {
       console.error("Incident map creation failed:", err);
-      btn.textContent = "🗺 Create Incident Map";
-      btn.disabled = false;
+      const cleared = form !== _formSeq;
+      if (!cleared) {
+        btn.textContent = "🗺 Create Incident Map";
+        btn.disabled = false;
+      }
       // Close the blank window we opened — fetch failed, nothing useful to show
       if (mapWin && !mapWin.closed) mapWin.close();
       // Batch-3 PR-H.2: surface the orphan-map detail to the dispatcher
@@ -5037,6 +6732,8 @@
       const turnedAway = _turnedAwayMessage('Map not created', err);
       if (err && err.message && err.message.indexOf("orphan map id:") !== -1) {
         alert(err.message);
+      } else if (cleared) {
+        // Nothing was made and nobody is waiting for it.
       } else if (turnedAway) {
         alert(turnedAway);
       } else {
@@ -5075,6 +6772,7 @@
     _clearStaleLocalityBanner();
     lockTextarea();
     const origLabel = btn.textContent.trim();
+    const form = _formSeq;
     btn.disabled = true;
     btn.textContent = "⏳ Sending…";
 
@@ -5188,6 +6886,7 @@
         const rawBody = await resp.text();
         let staleDetail = {};
         try { staleDetail = (JSON.parse(rawBody) || {}).detail || {}; } catch (_) {}
+        if (form !== _formSeq) throw new Error('form cleared');   // nothing was sent
 
         if (staleDetail.code === 'stale_locality') {
           // #623: in-page modal, NOT window.confirm() — an unfocused tab
@@ -5198,6 +6897,7 @@
             `${staleDetail.message}\n\nNothing has been sent yet.`,
             'Send anyway'
           );
+          if (form !== _formSeq) throw new Error('form cleared');
           if (!proceed) {
             _showStaleLocalityBanner(
               `⚠ Dispatch stopped — the ${staleDetail.where || 'message'} still says ` +
@@ -5269,6 +6969,14 @@
       // Redirect the pre-opened blank tab to the EB monitor / template URL.
       // safeOpen with opts.window enforces the host allowlist before navigation.
       if (deepWin && !deepWin.closed) safeOpen(data.deep_link_url, { window: deepWin });
+      if (form !== _formSeq) {
+        // Cleared while sending. The page is about another form now, but the
+        // callout is real and nothing on screen would say so.
+        alert(mode === 'DRAFT'
+          ? 'The callout you cleared is waiting in Everbridge as a draft. Send it or delete it there. Check Slack and D4H too.'
+          : 'The callout you cleared was sent. Check it in Everbridge, Slack and D4H.');
+        return;
+      }
 
       // Issue #375: dispatch-action telemetry routes into the Event Log
       // section as timestamped entries (not bare-appended to the textarea
@@ -5360,6 +7068,11 @@
 
     } catch (err) {
       console.error('EB+Slack send failed:', err);
+      if (form !== _formSeq) {
+        if (deepWin && !deepWin.closed) deepWin.close();
+        alert(_clearedSendMessage('The callout you cleared', err));
+        return;
+      }
       btn.textContent = origLabel;
       btn.disabled    = false;
       // PR 7 — send failed; EB + Slack never reached the server
@@ -5533,6 +7246,8 @@
     const warn    = document.getElementById("followup-warn");
     const stopEl  = document.getElementById("followup-stop-original");
     if (stopEl) stopEl.checked = false;
+    const sendEl = document.getElementById("followup-send-btn");
+    if (sendEl) sendEl.textContent = "Send Follow-Up";   // may still read "Sending…"
     if (panel) {
       panel.style.display = "none";
       panel.open = false;          // next reveal starts collapsed
@@ -5591,6 +7306,7 @@
       if (b.overLimit) return;   // belt-and-braces; button is already disabled
 
       const original = btn.textContent;
+      const form = _formSeq;
       btn.disabled = true;
       btn.textContent = "Sending…";
       _followupShowStatus("Sending follow-up…", "is-info");
@@ -5609,6 +7325,12 @@
           }
         );
         const data = await resp.json().catch(() => ({}));
+        if (form !== _formSeq) {
+          const stopped = _followupStopOutcome(data.original_page);
+          if (!resp.ok) alert(_clearedSendMessage("The follow-up for the callout you cleared", _httpError(resp, data)));
+          else alert("The follow-up for the callout you cleared was sent." + (stopped ? stopped.note : ""));
+          return;
+        }
         if (!resp.ok) {
           _followupShowStatus(data.detail || "Follow-up failed. Nothing was sent.", "is-error");
           btn.textContent = original;
@@ -5661,6 +7383,10 @@
         _followupUpdateCounter();
       } catch (err) {
         console.error("Follow-up send failed:", err);
+        if (form !== _formSeq) {
+          alert(_clearedSendMessage("The follow-up for the callout you cleared", err));
+          return;
+        }
         _followupShowStatus(
           "Follow-up failed to reach the server. Nothing was sent.", "is-error"
         );
@@ -5707,6 +7433,7 @@
       _manualConfirmPollTimer = null;
     }
     _manualConfirmEventId = event_id;
+    const form = _formSeq;
     const eventNameSpan = document.getElementById('manual-confirm-event-name');
     if (eventNameSpan) eventNameSpan.textContent = event_name_human || '';
 
@@ -5716,6 +7443,7 @@
         const resp = await fetch(`${BACKEND_URL}/incident-status/${encodeURIComponent(_manualConfirmEventId)}`, {
           headers: { Authorization: `Bearer ${idToken}`, "X-OIDC-Nonce": _oidcNonce },
         });
+        if (form !== _formSeq) return;   // the timer now belongs to another form
         if (resp.status === 404) {
           // Doc gone — incident closed and TTL'd while we kept polling.
           // Stop polling rather than thrash; banner stays in current state.
@@ -5736,6 +7464,7 @@
         }
         if (!resp.ok) return;   // transient — retry next cycle
         const status = await resp.json();
+        if (form !== _formSeq) return;
         const banner = document.getElementById('manual-confirm-banner');
         if (banner) {
           banner.style.display = status.manual_confirm_offered === true ? 'block' : 'none';
@@ -5797,6 +7526,7 @@
     const D4H_TERMINAL = new Set(["done", "partial", "failed"]);
     let d4hLogSeen = initialLogCount || 0;
     let slowMode   = false;
+    const form     = _formSeq;
 
     const tick = async () => {
       if (!idToken) return;
@@ -5814,6 +7544,7 @@
           `${BACKEND_URL}/dispatch-status/${encodeURIComponent(event_id)}`,
           { headers: { Authorization: `Bearer ${idToken}`, "X-OIDC-Nonce": _oidcNonce } },
         );
+        if (form !== _formSeq) return;   // the timer now belongs to another form
         if (resp.status === 401 || resp.status === 403) {
           // Auth dead — see _manualConfirmPollTimer fix above for the
           // full context. The Phase-B exit guard (slowMode &&
@@ -5827,6 +7558,7 @@
         }
         if (!resp.ok) return;   // transient — retry next tick
         const status = await resp.json();
+        if (form !== _formSeq) return;
 
         // Update D4H indicator icon + tooltip.
         // Selective-mode (2026-05-19) simplified scheme — 🟢 or 🔴 only:

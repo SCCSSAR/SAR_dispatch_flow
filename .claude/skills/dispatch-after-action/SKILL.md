@@ -182,7 +182,7 @@ Parse with regex, not field position: `geoapify_ms=(\d+)`, `overpass_ms=(\d+)`, 
 - **sccssar-dev** (`STAGING_SHADOW=off`, sequential — production): `Staging sequential | source=geoapify …` on success. A `Staging fallback | primary=geoapify backup=overpass …` line means **Geoapify failed in production** — the highest-value thing this pull can find. Target zero.
 - **personal-dev** (`STAGING_SHADOW=on`, parallel shadow): `Staging source compare | …` carries both providers.
 - **A revision whose `Feature flags loaded` lacks `STAGING_SOURCE=`** is pre-Geoapify code and logs only `Overpass staging candidates | …`. Zero Geoapify hits then means *old revision*, not failure — this blind spot hid the mutual-aid dispatch on 2026-07-19.
-- `radius_m=1200` is the initial OCR-time lookup; `radius_m=300` is an `/apply-staging-override` re-anchor. **Multiple override lines mean the dispatcher was fighting the tool** — count them and ask why.
+- `radius_m=1200` is normally the OCR-time lookup. The staging map also calls `/apply-staging-override`: `radius_m=300` is a typed search or a tapped spot, and **Search this area** sends 300 to 1200. Tell them apart by the `apply-staging-override |` line that follows, not by the radius. Several of these lines now mean the dispatcher looked around the map, which is what it is for. Ask why only when many searches end in no `Staging override applied` entry, or when the choice was made late.
 
 Sanity baseline (2026-07-18 soak): Geoapify typically sub-second, ~500 ms; one real Overpass outage took 20.5 s while Geoapify covered it in ~507 ms.
 

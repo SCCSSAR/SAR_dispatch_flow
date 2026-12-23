@@ -98,6 +98,15 @@ LIMIT_PER_HOUR   = _int_env("OCR_RATE_LIMIT_PER_HOUR", 20)
 LIMIT_PER_DAY    = _int_env("OCR_RATE_LIMIT_PER_DAY", 50)
 GLOBAL_DAILY_CAP = _int_env("OCR_DAILY_GLOBAL_CAP", 200)
 
+# Staging-map lookups (search box, tapped spot, "Search this area"). A separate
+# count on purpose: the limits above are shared by /ocr, /create-map and
+# /send-notification, so five looks around the map inside one minute would turn
+# the dispatch itself into a 429. A lookup runs no model and pages nobody; its
+# ceiling only protects the geocoder and Geoapify free tiers.
+LOOKUP_LIMIT_PER_MINUTE = 20
+LOOKUP_LIMIT_PER_HOUR   = 120
+LOOKUP_LIMIT_PER_DAY    = 300
+
 # ---------------------------------------------------------------------------
 # Firestore client — instantiated once per container
 # ---------------------------------------------------------------------------
@@ -159,13 +168,23 @@ def _check_global_cap(db: firestore.Client) -> None:
 # Per-user rate limit check
 # ---------------------------------------------------------------------------
 
-def _check_user_limits(db: firestore.Client, email: str) -> None:
+def _check_user_limits(
+    db: firestore.Client,
+    email: str,
+    *,
+    doc_suffix: str = "",
+    limits: tuple[int, int, int] | None = None,
+) -> None:
     """
     Atomically check and increment per-user rate limit counters.
     Raises 429 with Retry-After header if any window is exceeded.
+
+    `limits` is (minute, hour, day) and defaults to the OCR limits. `doc_suffix`
+    keeps a second set of counters for the same user in its own document.
     """
+    per_minute, per_hour, per_day = limits or (LIMIT_PER_MINUTE, LIMIT_PER_HOUR, LIMIT_PER_DAY)
     user_hash = _email_hash(email)
-    user_ref = db.collection("ocr_rate_limits").document(user_hash)
+    user_ref = db.collection("ocr_rate_limits").document(user_hash + doc_suffix)
     now = datetime.now(timezone.utc)
 
     minute_key = now.strftime("%Y-%m-%dT%H:%M")
@@ -181,11 +200,11 @@ def _check_user_limits(db: firestore.Client, email: str) -> None:
         hour_count   = data.get(f"h_{hour_key}", 0)
         day_count    = data.get(f"d_{day_key}", 0)
 
-        if minute_count >= LIMIT_PER_MINUTE:
+        if minute_count >= per_minute:
             return "minute"
-        if hour_count >= LIMIT_PER_HOUR:
+        if hour_count >= per_hour:
             return "hour"
-        if day_count >= LIMIT_PER_DAY:
+        if day_count >= per_day:
             return "day"
 
         # Increment all windows atomically
@@ -223,3 +242,16 @@ async def check_rate_limits(email: str) -> None:
     db = _get_db()
     _check_global_cap(db)
     _check_user_limits(db, email)
+
+
+async def check_lookup_limits(email: str) -> None:
+    """Rate limit for staging-map lookups, counted apart from check_rate_limits.
+
+    Does not touch the global daily cap either: that cap protects Vertex spend,
+    and a lookup spends none.
+    """
+    _check_user_limits(
+        _get_db(), email,
+        doc_suffix="-lookup",
+        limits=(LOOKUP_LIMIT_PER_MINUTE, LOOKUP_LIMIT_PER_HOUR, LOOKUP_LIMIT_PER_DAY),
+    )
