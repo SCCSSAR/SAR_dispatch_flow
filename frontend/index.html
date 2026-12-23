@@ -4795,7 +4795,9 @@
     _smap.pins.clearLayers();
     _smap.pinById = new Map();
     const lkp = _smapLkp();
-    const home = _rawMapData && _rawMapData.residence;
+    // With no home position the server puts the CalTopo marker on the LKP.
+    const res = _rawMapData && _rawMapData.residence;
+    const home = res && !res.at_lkp ? res : null;
     const homeAtLkp = lkp && _smapHasPos(home) && _smapDistanceM(lkp, home) < 30;
     const labels = [];
     const flag = (at, text, cls, title) => {

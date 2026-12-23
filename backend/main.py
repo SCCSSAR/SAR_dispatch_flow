@@ -5803,13 +5803,15 @@ async def ocr(
                 "description": "\n".join(res_desc_lines),
             }
         elif map_data.get("lkp"):
-            # Geocoding failed for residence — fall back to LKP coords; note in description
+            # Geocoding failed for residence — fall back to LKP coords; note in description.
+            # at_lkp tells the staging map that this is not where the home is.
             lkp_coords = map_data["lkp"]
             res_desc_lines.append("(Note: geocoding failed for this address — plotted at LKP)")
             map_data["residence"] = {
                 "lat": lkp_coords["lat"], "lng": lkp_coords["lng"],
                 "label": f"Residence — {res_label}",
                 "description": "\n".join(res_desc_lines),
+                "at_lkp": True,
             }
 
         # --- Staging locations: match surviving numbered lines to OSM candidate lat/lngs ---
