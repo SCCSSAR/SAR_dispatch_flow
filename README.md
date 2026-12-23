@@ -85,7 +85,7 @@ Everything below is live and in use on the team environment.
   the dispatcher that the options are farther out than usual.
 - Staging picked on a map: the LKP, every recommendation, the officer's choice and the
   team's regular sites as pins, with an aerial view and Google Maps links. Search by
-  address, lat/lng or UTM, tap a spot, or search the area on screen. The map works with no
+  address, lat/lng, UTM or MGRS grid, tap a spot, or search the area on screen. The map works with no
   key at all, on USGS streets and photos. With no key, the sharp aerial photo covers Santa
   Clara County only, and everywhere else is the softer USGS photo. One Esri key
   (`ESRI_TILES_API_KEY`) adds a street map that marks parking lots, and a photo that is

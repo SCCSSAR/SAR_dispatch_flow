@@ -1280,9 +1280,9 @@
       <div id="smap">
         <div class="smap-now" id="smap-now"></div>
         <form class="smap-search" id="smap-search" role="search">
-          <input type="text" id="smap-query" maxlength="200" autocomplete="off" enterkeyhint="search"
-                 placeholder="Address, lat/lng, UTM"
-                 aria-label="Search for a staging location by address, latitude and longitude, or UTM">
+          <input type="text" id="smap-query" maxlength="2000" autocomplete="off" enterkeyhint="search"
+                 placeholder="Address, lat/lng, UTM or grid"
+                 aria-label="Search for a staging location by address, latitude and longitude, UTM, grid, or Google Maps link">
           <button type="submit" class="smap-btn" id="smap-find">Search</button>
         </form>
         <div class="smap-status" id="smap-status" role="status" aria-live="polite"></div>
@@ -3965,7 +3965,10 @@
   }
 
   // One box for everything a dispatcher is given over the radio or the phone.
-  // Returns { payload, mode } for /apply-staging-override, or { error }.
+  // _smapParseQuery turns the search box into { payload, mode } for
+  // /apply-staging-override, with a `note` to show beside the answer when it had
+  // to fill something in, or { error }. These are its parts.
+
   // 37°20'10"N 121°53'05"W, 37 20.17 N 121 53.08 W, N37.33 W121.88. The compass
   // letters are required: without them these are just numbers.
   function _smapCompass(q) {
@@ -3984,29 +3987,130 @@
     return { lat: deg(m[1], m[2], m[3], m[4] === "S"), lng: deg(m[5], m[6], m[7], m[8] === "W") };
   }
 
-  function _smapParseQuery(raw) {
+  // The pin in a Google Maps link, as written: [lat, lng]. The pair after "@" is
+  // the middle of the screen and not the pin, so it is never used, and a link
+  // with two different pins has no answer.
+  function _smapLinkPin(url) {
+    let u = url.replace(/\+/g, " ");
+    try { u = decodeURIComponent(u); } catch (_) { /* read it as pasted */ }
+    const num = "(-?\\d{1,3}(?:\\.\\d+)?)", end = "(?= *(?:[&#(/?]|$))";
+    const pins = [`[?&]q(?:uery)?=(?:loc:)?${num}, ?${num}${end}`, `/search/${num}, ?${num}${end}`, `!3d${num}!4d${num}`]
+      .flatMap((p) => [...u.matchAll(new RegExp(p, "g"))]).map((m) => [m[1], m[2]]);
+    const same = pins.every((p) => Number(p[0]) === Number(pins[0][0]) && Number(p[1]) === Number(pins[0][1]));
+    return pins.length && same ? pins[0] : null;
+  }
+
+  // An MGRS / USNG grid ("10S EG 90309 42188") as { utm, side }, where side is the
+  // width in metres of the square it names. {} for a grid that cannot be right,
+  // null for text that is not a grid.
+  function _smapGridToUtm(text) {
+    const m = text.toUpperCase().match(/^(\d{1,2})\s*([NP-X])\s*([A-HJ-NP-Z])([A-HJ-NP-V])\s*(\d+)(?:\s+(\d+))?$/);
+    if (!m) return null;
+    const zone = Number(m[1]);
+    const half = m[5].length / 2;
+    const [east, north] = m[6] ? [m[5], m[6]] : [m[5].slice(0, half), m[5].slice(half)];
+    // Columns repeat every three zones, eight letters each. Rows repeat every
+    // 2,000 km and start five letters later in even zones; the band says which
+    // repeat, from the lowest northing it reaches.
+    const col = "ABCDEFGHJKLMNPQRSTUVWXYZ".indexOf(m[3]) - ((zone - 1) % 3) * 8;
+    const row = ("ABCDEFGHJKLMNPQRSTUV".indexOf(m[4]) + (zone % 2 ? 0 : 15)) % 20;
+    const low = { N: 0, P: 8, Q: 17, R: 26, S: 35, T: 44, U: 53, V: 62, W: 70, X: 79 }[m[2]] * 1e5;
+    if (east.length !== north.length || east.length < 2 || east.length > 5
+        || zone < 1 || zone > 60 || col < 0 || col > 7) return {};
+    const side = 10 ** (5 - east.length);
+    const e = (col + 1) * 1e5 + Number(east) * side + Math.floor(side / 2);
+    let n = row * 1e5 + Number(north) * side + Math.floor(side / 2);
+    while (n < low) n += 2e6;
+    if (n > low + 1e6 && m[2] !== "X") return {};   // that row is not in that band
+    return { utm: `${zone}${m[2]} ${e}E ${n}N`, side };
+  }
+
+  // A position's easting and northing in a UTM zone, to a few metres.
+  function _smapUtm(p, zone) {
+    const rad = Math.PI / 180, a = 6378137, e2 = 0.00669438, k = 0.9996, f = p.lat * rad;
+    const c = (e2 / (1 - e2)) * Math.cos(f) ** 2, t = Math.tan(f) ** 2;
+    const nu = a / Math.sqrt(1 - e2 * Math.sin(f) ** 2);
+    const x = (p.lng - (zone * 6 - 183)) * rad * Math.cos(f);
+    const arc = a * ((1 - e2 / 4 - 3 * e2 ** 2 / 64) * f - (3 * e2 / 8 + 3 * e2 ** 2 / 32) * Math.sin(2 * f)
+      + (15 * e2 ** 2 / 256) * Math.sin(4 * f));
+    return { e: 500000 + k * nu * (x + (1 - t + c) * x ** 3 / 6),
+             n: k * (arc + nu * Math.tan(f) * x ** 2 / 2) };
+  }
+
+  // The zone for a UTM position typed without one, such as "10S": the zone that
+  // puts it near the LKP. The same numbers one zone over are about 330 miles
+  // away, so two zones never both fit. null = ask, never guess.
+  const _SMAP_ZONE_M = 50000;
+  function _smapZoneNear(e, n, lkp) {
+    if (!lkp) return null;
+    const own = Math.floor((lkp.lng + 180) / 6) + 1;
+    const fits = [own - 1, own, own + 1].map((zone) => ({ zone, at: _smapUtm(lkp, zone) }))
+      .filter((z) => Math.hypot(e - z.at.e, n - z.at.n) <= _SMAP_ZONE_M);
+    if (fits.length !== 1) return null;
+    const lat = lkp.lat + (n - fits[0].at.n) / 111000;
+    return `${fits[0].zone}${"CDEFGHJKLMNPQRSTUVWX"[Math.floor((lat + 80) / 8)]}`;
+  }
+
+  function _smapPosition(latText, lngText, lkp) {
+    const lat = Number(latText), lng = Number(lngText);
+    if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) {
+      return { error: "Latitude must come first, then longitude. Example: 37.26940, -122.03674" };
+    }
+    // Left out more often than not when read over the radio, and without it the
+    // spot is in China. Fine for a team whose LKP is east too.
+    if (typeof lngText === "string" && lng > 0 && !(lkp && lkp.lng > 0)) {
+      return { error: `Longitude needs a minus sign here. Did you mean ${latText}, -${lngText}?` };
+    }
+    return { payload: { lat_lng: { lat, lng } }, mode: "lat_lng" };
+  }
+
+  // Tried in this order: link, grid, UTM, latitude and longitude. Anything else
+  // goes to the address lookup as typed.
+  function _smapParseQuery(raw, lkp) {
     const q = String(raw || "").trim();
     if (!q) return { error: "Type an address, a latitude and longitude, or a UTM position." };
-    const utm = q.match(/^(\d{1,2})\s*([C-HJ-NP-X])\s*(\d{5,7}(?:\.\d+)?)\s*m?E?[\s,]+(\d{5,8}(?:\.\d+)?)\s*m?N?$/i);
+    if (/https?:\/\/|^www\.|\bgoo\.gl\/|^maps\.google\./i.test(q)) {
+      const pin = _smapLinkPin(q);
+      return pin ? _smapPosition(pin[0], pin[1], lkp)
+        : { error: "No pin position in that link. Paste the address or coordinates instead." };
+    }
+    const named = /^(?:utm|mgrs|usng)\b[\s:]*/i;
+    const u = q.replace(named, "").replace(/^zone\s+(?=\d)/i, "").replace(/(\d),(?=\d{3}(?!\d))/g, "$1");
+    const grid = _smapGridToUtm(u);
+    if (grid) {
+      if (!grid.utm) return { error: "That grid position could not be read. Example: 10S EG 90309 42188" };
+      const how = { payload: { utm: grid.utm }, mode: "utm" };
+      if (grid.side >= 100) {
+        how.note = `That grid names a square ${grid.side.toLocaleString("en-US")} m wide, and this is the middle of it.`;
+      }
+      return how;
+    }
+    const zone = "^(?:(\\d{1,2})(?:\\s*([C-HJ-NP-X])\\s*|\\s+))?";
+    const east = "(\\d{5,7}(?:\\.\\d+)?)\\s*m?", north = "(\\d{5,8}(?:\\.\\d+)?)\\s*m?";
+    const utm = u.match(new RegExp(`${zone}${east}E?[\\s,]+${north}N?$`, "i"))
+             || u.match(new RegExp(`${zone}E[\\s:]*${east}[\\s,]+N[\\s:]*${north}$`, "i"));
     // The server needs the E and N; radio and GPS readouts often leave them out.
-    if (utm) return { payload: { utm: `${utm[1]}${utm[2].toUpperCase()} ${utm[3]}E ${utm[4]}N` }, mode: "utm" };
-    if (/^\d{1,2}\s*[C-HJ-NP-X]\s*\d{5,7}(?:\s*m?E)?$/i.test(q)) {
+    if (utm && utm[2]) return { payload: { utm: `${utm[1]}${utm[2].toUpperCase()} ${utm[3]}E ${utm[4]}N` }, mode: "utm" };
+    // With no zone letter, two bare numbers must also have a UTM position's
+    // shape, or a pair of ZIP codes would be one.
+    if (utm && (/E.*N/i.test(u) || /^\d{6}\D+\d{7}$/.test(u))) {
+      const near = utm[1] ? null : _smapZoneNear(Number(utm[3]), Number(utm[4]), lkp);
+      if (!near) return { error: "Add the zone. Example: 10S 590309E 4142188N" };
+      return { payload: { utm: `${near} ${utm[3]}E ${utm[4]}N` }, mode: "utm",
+               note: `Zone ${parseInt(near, 10)} assumed from the LKP.` };
+    }
+    if (named.test(q) || /^\d{1,2}\s*[C-HJ-NP-X]\s*\d{5,7}(?:\s*m?E)?$/i.test(u)) {
       return { error: "A UTM position needs the zone, easting and northing. Example: 10S 590309E 4142188N" };
     }
-    const bare = q.replace(/^\(|\)$/g, "").trim();
+    const bare = q.replace(/^\(|\)$/g, "").trim()
+      .replace(/^lat(?:itude)?(?![a-z])[\s:=]*(.+?)[\s,;]*\blo?ng?(?:itude)?(?![a-z])[\s:=]*(.+)$/i, "$1, $2");
     // Without a comma both numbers need 3+ decimals, or "10.30 11.45" would
     // read as a position (same rule as _LATLNG_STAGING_WS_RE in main.py).
     const m = bare.match(/^(-?\d{1,3}(?:\.\d+)?)°?\s*,\s*(-?\d{1,3}(?:\.\d+)?)°?$/)
            || bare.match(/^(-?\d{1,3}\.\d{3,})°?\s+(-?\d{1,3}\.\d{3,})°?$/);
-    const c = m ? { lat: Number(m[1]), lng: Number(m[2]) } : _smapCompass(bare);
-    if (c) {
-      const { lat, lng } = c;
-      if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) {
-        return { error: "Latitude must come first, then longitude. Example: 37.26940, -122.03674" };
-      }
-      return { payload: { lat_lng: { lat, lng } }, mode: "lat_lng" };
-    }
-    return { payload: { address: q }, mode: "address" };
+    if (m) return _smapPosition(m[1], m[2], lkp);
+    const c = _smapCompass(bare);   // numbers, not text: its letters already say east or west
+    return c ? _smapPosition(c.lat, c.lng, lkp) : { payload: { address: q }, mode: "address" };
   }
 
   // The numbered recommendation lines of a summary, as {n, text}.
@@ -4164,7 +4268,7 @@
   }
 
   // Search, tapped spot and "Search this area" all come here. `how`:
-  //   { payload, mode, via, title, area }
+  //   { payload, mode, note, via, title, area }
   const _SMAP_LOOKUP_MS = 30000;
   const _SMAP_LOCKED = "Staging is locked because you started a dispatch step.";
 
@@ -4173,6 +4277,18 @@
   function _smapIsExact(text) {
     return /^\s*-?\d{1,3}\.\d+\s*,\s*-?\d{1,3}\.\d+/.test(text)
       || text.split(/[,:]/).some((part) => /^\d+[A-Za-z]?(?:-\d+)?\s+\S/.test(part.trim()));
+  }
+
+  function _smapFind(text) {
+    const how = _smapParseQuery(text, _smapLkp());
+    if (how.error) {
+      _smap.selectedId = null;   // or the last search's answer is one click from use
+      _smapSay(how.error, "is-error");
+      _smapRefresh();
+      return;
+    }
+    _smapEl("smap-query").blur();
+    _smapLookup(how);
   }
 
   async function _smapLookup(how) {
@@ -4288,6 +4404,7 @@
     const range = result.search_radius_m || _SMAP_AREA_MIN_M;
     const bare = result.nearby_without_address
       ? ` ${result.nearby_without_address} more ${result.nearby_without_address === 1 ? "has" : "have"} no street address${_smapTap(": tap the spot on the map to use one", "")}.` : "";
+    const note = how.note ? ` ${how.note}` : "";
     const down = result.nearby_ok === false
       ? " Nearby places could not be looked up, so there may be some. Search again to retry." : "";
     if (how.area) {
@@ -4299,11 +4416,11 @@
       _smapSay(`That is ${site.title}.${_smapNext()}`, "is-info");
     } else if (div) {
       _smapSay(`⚠ Found${city}, but it is ${div.distance_mi} mi (${div.distance_km} km) from the LKP. `
-        + `Check that both are right. You can still use it.${down}`, "is-warn");
+        + `Check that both are right. You can still use it.${note}${down}`, "is-warn");
     } else {
       _smapSay((down ? `${how.via ? "Pin placed" : "Found"}${city}.${down}`
         : `${how.via ? "Pin placed" : "Found"}${city}, with ${more || "no"} other ${more === 1 ? "place" : "places"} within ${range} m.${old}${bare}`)
-        + _smapNext(), down ? "is-warn" : "is-info");
+        + note + _smapNext(), down ? "is-warn" : "is-info");
     }
     _smapRefresh();
     // Leave the view alone when the answer is already in it: a map that jumps
@@ -4497,7 +4614,7 @@
       find.addEventListener("click", () => {
         const q = _smapLinkText(p.address);
         _smapEl("smap-query").value = q;
-        _smapLookup(Object.assign(_smapParseQuery(q), {}));
+        _smapFind(q);
       });
       acts.append(find);
     }
@@ -4992,10 +5109,7 @@
   function _smapWire() {
     _smapEl("smap-search").addEventListener("submit", (e) => {
       e.preventDefault();
-      const how = _smapParseQuery(_smapEl("smap-query").value);
-      if (how.error) { _smapSay(how.error, "is-error"); return; }
-      _smapEl("smap-query").blur();
-      _smapLookup(how);
+      _smapFind(_smapEl("smap-query").value);
     });
     _smapEl("smap-layer").addEventListener("click", () =>
       _smapSetLayer(_smap.layer === "streets" ? "aerial" : "streets"));

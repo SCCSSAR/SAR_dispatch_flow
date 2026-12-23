@@ -140,8 +140,9 @@ place or tap the map, then select **Use this staging**.
 
 If none of the options is right, do one of these:
 
-- Enter an address, a latitude and longitude pair, or a UTM coordinate in the search box.
-  Degrees, minutes and seconds work too: `37°20'10"N 121°53'05"W`.
+- Enter an address, a latitude and longitude pair, a UTM coordinate, or an MGRS/USNG grid
+  in the search box. You can also paste a full Google Maps link that has a pin. Degrees,
+  minutes and seconds work too: `37°20'10"N 121°53'05"W`.
 - Tap the spot on the map.
 - Move the map, then select **Search this area**.
 
@@ -177,8 +178,14 @@ them out). The app converts it and renders the staging line as
 phone can search; radio-trained responders still see the UTM they trained on. One line
 serves both.
 
-MGRS grid references are not read — the form carrying a 100 km square, such as
-`10S EG 59030 42188`. Convert to full UTM first, or use latitude/longitude.
+If you leave the zone out, the map's search box takes it from the last known position and
+says so. If the position is not near the last known position in any zone, it asks you for
+the zone. It also asks when the longitude has no minus sign.
+
+MGRS and USNG grids, such as `10S EG 90309 42188`, work in the map's search box. They are
+**not** read from the form. For the form, convert to full UTM first, or use
+latitude/longitude. A 4-digit or 6-digit grid names a whole square, so the map shows its
+middle and tells you how wide it is.
 
 Two warnings can appear on the responder-facing staging message:
 

@@ -781,6 +781,167 @@ class TestStagingMapSearch:
         assert r == [0, False, False]
 
 
+class TestStagingMapSearchFormats:
+    """What dispatchers copy from a radio log, a GPS, CalTopo or a Google Maps link."""
+
+    @staticmethod
+    def _parse(typed, lkp="DATA().lkp"):
+        return _page(f"return _smapParseQuery({json.dumps(typed)}, {lkp});")
+
+    @pytest.mark.parametrize("typed", [
+        "UTM 10S 590309E 4142188N", "utm: 10S 590309 4142188", "10S 590,309E 4,142,188N", "10S E590309 N4142188",
+        "10S E 590309, N 4142188", "10S 590309mE 4142188mN", "10S 0590309E 4142188N", "Zone 10S 590309E 4142188N",
+        # the same place as a grid
+        "10SEG9030942188", "10S EG 90309 42188", "10s eg 90309 42188", "MGRS 10S EG 90309 42188", "USNG: 10SEG 90309 42188",
+    ])
+    def test_utm_and_grid_reach_the_server_as_plain_utm(self, typed):
+        r = self._parse(typed)
+        assert r["mode"] == "utm" and "note" not in r
+        assert re.sub(r" 0(?=\d{6}E)", " ", r["payload"]["utm"]) == "10S 590309E 4142188N"
+
+    # Expected values from the Python `mgrs` package (NGA's GEOTRANS), run once.
+    @pytest.mark.parametrize("grid,utm", [
+        ("10SEG9865432917", "10S 598654E 4132917N"),    # San Jose City Hall
+        ("11SKB7680880644", "11S 276808E 4180644N"),    # Half Dome
+        ("11SLA8440848903", "11S 384408E 4048903N"),    # Mt Whitney
+        ("10TEL6728984496", "10T 567289E 4584496N"),    # Mt Shasta
+        ("10SEG4591585961", "10S 545915E 4185961N"),    # Golden Gate Bridge
+        ("11SNA1630711260", "11S 516307E 4011260N"),    # Badwater Basin
+        ("10SGF6607299052", "10S 766072E 4099052N"),    # just west of 120 W
+        ("11SKA3392799052", "11S 233927E 4099052N"),    # just east of it
+        ("10SFE6244274353", "10S 662442E 3974353N"),
+        ("10TGK1325536301", "10T 713255E 4436301N"),
+    ])
+    def test_grid_matches_reference(self, grid, utm):
+        assert self._parse(grid)["payload"] == {"utm": utm}
+
+    @pytest.mark.parametrize("typed,utm,square", [
+        ("10S EG 9030 4218", "10S 590305E 4142185N", None),
+        ("10SEG903421", "10S 590350E 4142150N", "100 m"),
+        ("10S EG 90 42", "10S 590500E 4142500N", "1,000 m"),
+    ])
+    def test_a_short_grid_is_a_square_and_says_so(self, typed, utm, square):
+        """Same middle-of-the-square answer as the reference tool."""
+        r = self._parse(typed)
+        assert r["payload"] == {"utm": utm}
+        assert (square in r["note"]) if square else ("note" not in r)
+
+    @pytest.mark.parametrize("typed", ["10S EG 903 42188", "10S EG 9030942", "10S SG 90309 42188", "61S EG 90309 42188", "10S ER 90309 42188", "MGRS 10S", "UTM somewhere"])
+    def test_a_grid_that_cannot_be_right_costs_no_lookup(self, typed):
+        r = _page(f"await open(); await search({json.dumps(typed)}); return [calls.length, said()];")
+        assert r[0] == 0 and "Example: 10S" in r[1]
+
+    ASK = "Add the zone. Example: 10S 590309E 4142188N"
+
+    @pytest.mark.parametrize("typed,lat,lng,zone", [
+        ("590309E 4142188N", 37.338, -121.885, "10S"), ("E590309 N4142188", 37.338, -121.885, "10S"),
+        ("590,309E 4,142,188N", 37.338, -121.885, "10S"), ("UTM 590309 4142188", 37.338, -121.885, "10S"),
+        ("384408E 4048903N", 36.6, -118.3, "11S"), ("567289E 4584496N", 41.3, -122.3, "10T"),
+    ])
+    def test_a_missing_zone_comes_from_the_lkp_and_is_named(self, typed, lat, lng, zone):
+        r = self._parse(typed, f"{{ lat: {lat}, lng: {lng} }}")
+        assert r["payload"]["utm"].startswith(zone + " ")
+        assert r["note"] == f"Zone {zone[:2]} assumed from the LKP."
+
+    @pytest.mark.parametrize("east,zone", [(766072, "10S"), (233927, "11S"), (590309, None), (400000, None)])
+    @pytest.mark.parametrize("lng", [-120.02, -120.0, -119.98])
+    def test_zone_is_not_guessed_near_the_line(self, lng, east, zone):
+        """The wrong zone is 330 miles off. The same numbers can never be near the
+        LKP in both zones, so on the line the easting itself decides, and one that
+        fits neither is asked about."""
+        r = self._parse(f"{east}E 4099052N", f"{{ lat: 36.99, lng: {lng} }}")
+        if zone:
+            assert r["payload"] == {"utm": f"{zone} {east}E 4099052N"} and "assumed from the LKP" in r["note"]
+        else:
+            assert r == {"error": self.ASK}
+
+    @pytest.mark.parametrize("typed,lkp", [
+        ("590309E 4142188N", "null"), ("590309E 4142188N", "{ lat: 36.8, lng: -119.7 }"),
+        ("590309E 4190000N", "DATA().lkp"), ("10 590309E 4142188N", "DATA().lkp"),
+    ])
+    def test_a_zone_that_cannot_be_worked_out_is_asked_for(self, typed, lkp):
+        assert self._parse(typed, lkp) == {"error": self.ASK}
+
+    @pytest.mark.parametrize("typed", [
+        "lat 37.3394 long -121.8850", "Lat: 37.3394, Long: -121.8850", "latitude 37.3394 longitude -121.8850",
+        "LAT=37.3394 LNG=-121.885", "lat 37.3394; lon -121.885", "Lat 37.3394 N, Long 121.8850 W",
+    ])
+    def test_labelled_latitude_and_longitude(self, typed):
+        assert self._parse(typed) == {"payload": {"lat_lng": {"lat": 37.3394, "lng": -121.885}}, "mode": "lat_lng"}
+
+    @pytest.mark.parametrize("typed", ["37.3394, 121.8850", "(37.3394, 121.8850)", "37.3394 121.8850", "lat 37.3394 long 121.8850",
+                                       "https://www.google.com/maps?q=37.3394,121.8850"])
+    def test_a_missing_minus_sign_is_not_a_place_in_china(self, typed):
+        assert self._parse(typed) == {"error": "Longitude needs a minus sign here. Did you mean 37.3394, -121.8850?"}
+
+    def test_a_refused_search_does_not_leave_the_last_answer_one_click_from_use(self):
+        r = _page("""await open(); reply = answer({ address: "1 A St, San Jose", lat: 37.35, lng: -121.90 });
+          await search("1 A St"); const was = _smap.selectedId; await search("37.3394, 121.8850");
+          return [was, _smap.selectedId, document.getElementById("smap-use"), said()];""")
+        assert r[0].startswith("found-") and r[1] == "rec-1" and r[2] is None and "minus sign" in r[3]
+
+    def test_a_missing_minus_sign_costs_no_lookup_from_the_find_button_either(self):
+        r = _page("""const t = TEXT.replace("3. Example Park, San Jose", "3. 37.3394, 121.8850"), d = DATA(); d.staging.splice(2, 1);
+          await open({ text: t, data: d }); pick("rec-3"); calls.length = 0;
+          document.getElementById("smap-card").querySelectorAll("button").find((b) => b.textContent === "Find on the map").click();
+          await sleep(5); return [calls.length, said(), _smap.busy];""")
+        assert r[0] == 0 and "minus sign" in r[1] and r[2] is False
+
+    def test_east_is_fine_when_the_lkp_is_east(self):
+        """Another team may run this in Guam."""
+        assert self._parse("13.4443, 144.7937", "{ lat: 13.5, lng: 144.8 }")["payload"] == {"lat_lng": {"lat": 13.4443, "lng": 144.7937}}
+
+    PIN = {"lat_lng": {"lat": 37.3394, "lng": -121.885}}
+
+    @pytest.mark.parametrize("url", [
+        "https://www.google.com/maps?q=37.3394,-121.8850",
+        "https://maps.google.com/?q=37.3394%2C-121.8850&z=17",
+        "https://maps.google.com/maps?q=loc:37.3394,-121.8850",
+        "https://www.google.com/maps/search/?api=1&query=37.3394%2C-121.8850",
+        "https://www.google.com/maps/search/37.3394,+-121.8850?entry=tts",
+        "www.google.com/maps/place/Example+Lot/@37.5001,-121.5001,17z/data=!3m1!4b1!4m6!3m5!1s0x0:0x0!8m2!3d37.3394!4d-121.8850!16s",
+        "https://www.google.com/maps/place/37%C2%B020'21.8%22N+121%C2%B053'06.0%22W/@37.5,-121.5,17z/data=!4m4!3m3!8m2!3d37.3394!4d-121.8850",
+    ])
+    def test_a_google_link_gives_the_pin_not_the_middle_of_the_screen(self, url):
+        assert self._parse(url) == {"payload": self.PIN, "mode": "lat_lng"}
+
+    @pytest.mark.parametrize("url", [
+        "https://maps.app.goo.gl/abcDEF123", "https://goo.gl/maps/abc", "maps.app.goo.gl/abcDEF123",
+        "https://www.google.com/maps/@37.3394,-121.8850,17z",
+        "https://www.google.com/maps/dir/37.1,-121.1/37.2,-121.2/@37.15,-121.15,12z",
+        "https://www.google.com/maps/dir/A/B/data=!3d37.1!4d-121.1!5m2!3d37.2!4d-121.2",
+        "https://caltopo.com/m/ABC12",
+    ])
+    def test_a_link_without_one_clear_pin_asks_for_the_place(self, url):
+        assert self._parse(url) == {"error": "No pin position in that link. Paste the address or coordinates instead."}
+
+    @pytest.mark.parametrize("typed", [
+        "1000 S 7th St, San Jose", "10 S Main St", "12 N 4th St, San Jose", "500 E Santa Clara St 95112", "Latham St & Rengstorff Ave",
+        "5500 N Example Rd, Fresno", "100 Long St", "Grid Iron Park", "10S", "1 Infinite Loop 95014", "95112 95113", "Zone 7 Water District, Livermore",
+    ])
+    def test_addresses_and_names_are_still_addresses(self, typed):
+        assert self._parse(typed) == {"payload": {"address": typed}, "mode": "address"}
+
+    def test_a_whole_google_link_fits_in_the_box(self):
+        """They run past 300 characters with the pin near the end, and a box that
+        is too short cuts the paste without a word."""
+        assert int(re.search(r'id="smap-query" maxlength="(\d+)"', _HTML).group(1)) >= 1000
+
+    @pytest.mark.parametrize("lat,lng,zone,east,north", [   # from the Python `utm` package
+        (37.3377, -121.8863, 10, 598654, 4132917), (37.0, -120.01, 10, 766072, 4099053), (37.0, -119.99, 11, 233928, 4099053)])
+    def test_the_lkp_is_placed_in_a_zone_correctly(self, lat, lng, zone, east, north):
+        r = _page(f"return _smapUtm({{ lat: {lat}, lng: {lng} }}, {zone});")
+        assert abs(r["e"] - east) < 5 and abs(r["n"] - north) < 5
+
+    def test_the_note_is_on_screen_with_the_result(self):
+        r = _page("""await open(); reply = answer({ address: "37.42210, -121.97936 — 10S 590309E 4142188N", lat: 37.4221, lng: -121.97936 });
+          await search("590309E 4142188N"); const near = said();
+          reply = answer({ address: "x", lat: 37.4221, lng: -121.97936 }, [], { lkp_divergence: { distance_mi: 8, distance_km: 13 } });
+          await search("10S EG 90 42"); return [near, said(), calls.map((c) => c.body.utm)];""")
+        assert "Zone 10 assumed from the LKP." in r[0] and "1,000 m" in r[1] and "8 mi" in r[1]
+        assert r[2] == ["10S 590309E 4142188N", "10S 590500E 4142500N"]
+
+
 class TestStagingMapFailsSoft:
     def test_without_the_map_library_the_list_still_sets_staging(self):
         r = _page("""await open({ map: false }); const cls = document.getElementById("smap").classList.contains("smap-nomap");
