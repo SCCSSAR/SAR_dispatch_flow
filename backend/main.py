@@ -2711,6 +2711,42 @@ def _staging_address_distance_note(addr: str, dist_m: float) -> str:
 _STAGING_MIN_SEPARATION_M = 100
 
 
+def _bare_staging_form(entry_text: str) -> str:
+    """One-line form of a staging entry, for `Staging Area for Resources:`.
+
+    "LOCATION — TYPE. details sentence." → "LOCATION — TYPE"
+
+    TWIN of `_overrideBareStagingForm` in index.html: change both together.
+
+    Split on " — " FIRST so a ". " inside the LOCATION (a middle initial
+    "Joseph D.", or "Mt."/"St." abbreviations in a geocoder-canonicalized park
+    name) is not mistaken for the end-of-type sentence boundary. Only the TYPE's
+    trailing prose sentence is trimmed (2026-07-16 SJ Grant mock).
+
+    With no " — " the place runs to the first ". " that is not an abbreviation.
+    Doubt KEEPS text: extra prose is untidy, but "600 St" is a different place.
+    A distance after the period always ends the place, because the prompt opens
+    the prose with it ("600 Example St. 0.3 mi from LKP").
+    """
+    if " — " in entry_text:
+        loc, rest = entry_text.split(" — ", 1)
+        return f"{loc.strip()} — {rest.split('. ', 1)[0].strip()}"
+    abbreviation = re.compile(
+        r"(?:^|[\s.,(&/-])(?:[a-z]|st|ste|mt|mtn|ft|pt|dr|rd|ln|ave?|blvd|ct|pl|cir|"
+        r"ter|hwy|pkwy|expy|rte?|sq|ctr|bldg|apt|no|jr|sr|co|ne|nw|se|sw)$",
+        re.IGNORECASE,
+    )
+    distance = re.compile(r"[~<]?\d[\d.]*\+? ?mi\b", re.IGNORECASE)
+    cut = entry_text.find(". ")
+    while (
+        cut != -1
+        and abbreviation.search(entry_text[:cut])
+        and not distance.match(entry_text[cut + 2:])
+    ):
+        cut = entry_text.find(". ", cut + 2)
+    return (entry_text if cut == -1 else entry_text[:cut]).strip()
+
+
 def _staging_line_dedup_key(body: str) -> str:
     """Identity key for one RENDERED staging line: house-number+street, or park name.
 
@@ -6496,19 +6532,7 @@ async def ocr(
                 _entry_text = re.sub(
                     r"\s+—\s+Officer-designated staging location.*$", "", _entry_text
                 )
-                # "LOCATION — TYPE. details sentence." → "LOCATION — TYPE"
-                # Split on " — " FIRST so a ". " inside the LOCATION (a middle
-                # initial "Joseph D.", or "Mt."/"St." abbreviations in a
-                # geocoder-canonicalized park name) is not mistaken for the
-                # end-of-type sentence boundary. Pre-fix `split(". ")[0]` on
-                # "Joseph D. Grant County Park, San Jose — County park. 0.3 mi…"
-                # truncated to "Joseph D" (2026-07-16 SJ Grant mock). Only the
-                # TYPE's trailing prose sentence is trimmed.
-                if " — " in _entry_text:
-                    _loc, _rest = _entry_text.split(" — ", 1)
-                    _top_rec_bare = f"{_loc.strip()} — {_rest.split('. ', 1)[0].strip()}"
-                else:
-                    _top_rec_bare = _entry_text.split(". ", 1)[0].strip()
+                _top_rec_bare = _bare_staging_form(_entry_text)
                 break
     if _top_rec_bare:
         summary = re.sub(
