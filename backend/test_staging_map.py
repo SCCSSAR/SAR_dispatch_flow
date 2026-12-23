@@ -79,7 +79,8 @@ const document = {
   addEventListener(t, f) { (this.on[t] = this.on[t] || []).push(f); },
 };
 const navigator = { platform: "MacIntel" };
-const window = { matchMedia: () => ({ matches: false }) };
+const window = { matchMedia: () => ({ matches: false }), scrollY: 0, scrollTo(x, y) { scrolls.push(y); window.scrollY = y; } };
+const scrolls = [];
 const BACKEND_URL = "";
 let idToken = "t"; const _oidcNonce = "n";
 let _rawOcrText = "", _rawMapData = null, _dispatcherStagingOverride = null, _stagingOverrideBackup = null;
@@ -103,7 +104,7 @@ function fakeLeaflet() {
   const bounds = { contains: ([a, b]) => a > view.s && a < view.n && b > view.w && b < view.e,
     pad: () => bounds, getNorth: () => view.n, getSouth: () => view.s, getEast: () => view.e, getWest: () => view.w };
   const m = { handlers: {}, attributionControl: { setPrefix() {} }, dragging: { enable() {}, disable() {}, enabled: () => true },
-    scrollWheelZoom: { enable() {}, disable() {} }, setView(at, z) { mapLog.at = [at, z]; return m; }, invalidateSize() {},
+    scrollWheelZoom: { enable() {}, disable() {} }, setView(at, z) { mapLog.at = [at, z]; return m; }, invalidateSize(o) { mapLog.sized = o; },
     fitBounds(pts) { mapLog.frames += 1; mapLog.fit = pts; }, getBounds: () => bounds, getZoom: () => zoom,
     getBoundsZoom: () => 16, mouseEventToLayerPoint: (e) => ({ x: e.x, y: e.y }),
     getCenter: () => ({ lat: (view.n + view.s) / 2, lng: (view.e + view.w) / 2 }),
@@ -199,6 +200,12 @@ const state = () => ({
   log: ta().value.split("\n").filter((l) => /Staging override/.test(l)),
   blocked: _stagingGuardBlocks(),
 });
+// The middle of each pin as drawn, by place, in the same units as at().
+const at = (p) => mapLog.map.latLngToLayerPoint([p.lat, p.lng]);
+const faces = () => { const shown = _smapPlaces().filter(_smapHasPos);
+  return mapLog.group.pins.filter((p) => p.h.click).map((p, i) => {
+    const moved = p.o.icon.html.all().map((e) => (e.style.transform || "").match(/^translate\((-?[\d.]+)px, (-?[\d.]+)px\)/)).find(Boolean);
+    const o = at(shown[i]); return { id: shown[i].id, x: o.x + Number(moved[1]), y: o.y + Number(moved[2]) - 23, dx: Number(moved[1]), dy: Number(moved[2]) }; }); };
 const search = async (q) => { document.getElementById("smap-query").value = q; await document.getElementById("smap-search").fire("submit"); await sleep(5); };
 const answer = (primary, nearby = [], extra = {}) => () => ({ body: Object.assign(
   { primary, nearby, outcome: nearby.length ? "ok" : "no_candidates", resolved_locality: "San Jose", search_radius_m: 300 }, extra) });
@@ -505,6 +512,45 @@ class TestStagingMapCommit:
           return [a, _smapTap("yes", "no")];""")
         assert "tap" not in r[0] and r[1] == "no"
 
+    @pytest.mark.parametrize("edit", [
+        '/^Staging Area for Resources:.*$/m, "Staging Area for Resources: the old firehouse"',
+        '/^1\\. .*$/m, "1. 1 Typed St, San Jose — Typed."',
+        '/^Staging Area for Resources:.*\\n/m, ""',
+    ])
+    def test_undo_does_not_call_typed_over_staging_the_original(self, edit):
+        r = _page("await open(); ta().value = ta().value.replace(" + edit + """); pick("site-R"); use();
+          document.getElementById("smap-undo").click(); return [said(), _stagingGuardBlocks(), document.getElementById("smap-status").className];""")
+        assert "original" not in r[0].lower() and "edited" in r[0] and "dispatch buttons stop" in r[0]
+        assert r[1] is True and "is-warn" in r[2]
+
+    def test_undo_back_to_deleted_staging_does_not_say_it_was_typed(self):
+        r = _page("""await open(); ta().value = ta().value.replace(/^Staging Area for Resources:.*\\n/m, "").replace(/^\\d\\. .*\\n/gm, "");
+          pick("site-R"); use(); document.getElementById("smap-undo").click(); return said();""")
+        assert "there is no staging yet" in r
+
+    @pytest.mark.parametrize("line,sent", [
+        ("Example Elementary School. 0.25 mi from LKP; parking ~15 vehicles.", "Example Elementary School"),
+        ("Joseph D. Example County Park. ~9.3 mi from LKP; parking ~40 vehicles.", "Joseph D. Example County Park"),
+        ("600 St. James St. 1 mi from LKP.", "600 St. James St"),
+        ("260 E Santa Clara St, San Jose — Shop. 0.9 mi from LKP.", "260 E Santa Clara St, San Jose"),
+        ("37.33842, -121.88481 — Officer-designated staging location", "37.33842, -121.88481"),
+        ("Mt. 5 Mile House Rd, San Jose", "Mt. 5 Mile House Rd, San Jose"),
+        ("Example School. <0.1 mi from LKP; parking ~15 vehicles.", "Example School"),
+        ("Example School. 4+ mi from LKP; parking ~15 vehicles.", "Example School"),
+        # An officer's own directions are the place.
+        ("Hwy 9 and Skyline Blvd. 2 mi north of the summit — Officer-designated staging location", "Hwy 9 and Skyline Blvd. 2 mi north of the summit"),
+        ("Hwy 9 and Skyline Blvd. 2 mi from the summit", "Hwy 9 and Skyline Blvd. 2 mi from the summit"),
+    ])
+    def test_a_recommendation_with_no_dash_sends_the_place_not_the_sentence(self, line, sent):
+        r = _page(f"""const put = (n) => TEXT.replace(new RegExp("^" + n + "\\\\. .*$", "m"), () => n + ". " + {json.dumps(line)});
+          await open({{ text: put(1) }}); const out = [state().slack, decodeURIComponent(links()["Google Maps"].split("/search/")[1])];
+          await open({{ text: put(2) }}); pick("rec-2"); use(); return out.concat(state().slack);""")
+        assert r == [sent] * 3
+
+    def test_a_recommendation_with_no_dash_is_named_by_its_place(self):
+        assert _page("""return _smapDescribe("Example Elementary School. 0.25 mi from LKP; parking ~15 vehicles; well-lit.");""") == {
+            "title": "Example Elementary School", "sub": "", "details": "parking ~15 vehicles; well-lit"}
+
     def test_undo_on_a_form_with_no_staging_says_so(self):
         r = _page("const SEP = '', RINGS = '';" + self.NO_LIST + """ta().value = ta().value.replace(/^Staging Area for Resources:.*$/m, "Staging Area for Resources: ");
           _stagingSnapshotRecord(); pick("site-R"); use(); document.getElementById("smap-undo").click(); return said();""")
@@ -629,6 +675,33 @@ class TestStagingMapSearch:
           await search("9 X St, San Jose"); return [_smap.found.length, said()];""")
         assert r[0] == 1 and "1 already in the list" in r[1]
 
+    @pytest.mark.parametrize("display,lat,new", [
+        ("Example Elementary School, 55 N 7th St, San Jose", 37.3398, 0),           # 39 m away
+        ("Example Elementary School, 55 North 7th Street, San Jose", 37.3398, 0),
+        ("55 n. 7th st., San Jose", 37.3398, 0),
+        ("Example Cafe, 57 N 7th St, San Jose", 37.3398, 1),
+        ("Example Cafe, 55 S 7th St, San Jose", 37.3398, 1),
+        ("Example Cafe, 55 N 7th Ave, San Jose", 37.3398, 1),
+        ("Example Elementary School, 55 N 7th St, San Jose", 37.3460, 1),           # 730 m: one position is wrong
+    ])
+    def test_the_same_address_is_a_repeat_even_when_its_pin_is_a_little_off(self, display, lat, new):
+        r = _page(f"""await open(); reply = answer({{ address: "37.34, -121.885", lat: 37.34, lng: -121.885 }},
+            [{{ display: {json.dumps(display)}, lat: {lat}, lng: -121.88511 }}]);
+          document.getElementById("smap-area").click(); await sleep(5); return [_smap.found.length, said()];""")
+        assert r[0] == new and ("1 already in the list" in r[1]) == (not new)
+
+    def test_a_park_with_no_address_is_a_repeat_at_the_same_spot(self):
+        r = _page("""await open(); reply = answer({ address: "37.34, -121.885", lat: 37.34, lng: -121.885 },
+            [{ display: "Example Park, San Jose", lat: 37.34205, lng: -121.88200 }]);
+          document.getElementById("smap-area").click(); await sleep(5); return [_smap.found.length, said()];""")
+        assert r[0] == 0 and "1 already in the list" in r[1]
+
+    def test_two_places_with_no_address_are_not_the_same_place(self):
+        r = _page("""await open(); reply = answer({ address: "37.34, -121.885", lat: 37.34, lng: -121.885 },
+            [{ display: "Other Park, San Jose", lat: 37.3423, lng: -121.8820 }]);
+          document.getElementById("smap-area").click(); await sleep(5); return _smap.found.length;""")
+        assert r == 1
+
     def test_typing_a_site_name_selects_the_site(self):
         """'Richey Center' as TEXT sends phones 24 km away (#646)."""
         r = _page("""await open(); reply = answer({ address: "Richey Center", lat: 37.3525148, lng: -121.906472 });
@@ -715,6 +788,23 @@ class TestStagingMapSearch:
           return { near, far: mapLog.fit.map(String), site: String([_smapSites()[0].lat, _smapSites()[0].lng]) };""")
         assert "37.22,-121.98" in r["near"] and r["site"] in r["near"] and len(r["near"]) == 8
         assert r["site"] not in r["far"]
+
+    FAR = "const d = DATA(); Object.assign(d.staging[3], { lat: 39.5, lng: -123.8 }); const FAR = '39.5,-123.8';"
+
+    def test_a_far_recommendation_does_not_shrink_the_opening_view(self):
+        r = _page(self.FAR + """await open({ data: d }); const opened = mapLog.fit.map(String);
+          document.getElementById("smap-fit").click();
+          return { opened: opened.includes(FAR), n: opened.length, all: mapLog.fit.map(String).includes(FAR), rows: rows().map((x) => x.dataset.id),
+            pins: mapLog.group.pins.length };""")
+        assert r["opened"] is False and r["n"] == 4      # three recommendations and the LKP
+        assert r["all"] is True and "rec-4" in r["rows"] and r["pins"] == 7
+
+    def test_a_far_place_in_force_is_still_in_the_opening_view(self):
+        assert _page("""const d = DATA(); Object.assign(d.staging[0], { lat: 39.5, lng: -123.8 });
+          await open({ data: d }); return mapLog.fit.map(String).includes("39.5,-123.8");""") is True
+
+    def test_with_no_lkp_nothing_is_left_out_of_the_opening_view(self):
+        assert _page(self.FAR + """d.lkp = null; await open({ data: d }); return mapLog.fit.map(String).includes(FAR);""") is True
 
     def test_nothing_here_is_not_said_when_the_lookup_failed(self):
         r = _page("""await open(); const out = [], at = { address: "37.35, -121.9", lat: 37.35, lng: -121.90 };
@@ -1186,17 +1276,65 @@ class TestPinTaps:
         r = _page("""await open();   // zoomed out until the pins crowd and are drawn apart
           mapLog.map.latLngToLayerPoint = ([a, b]) => ({ x: b * 100, y: -a * 100 }); _smapRefresh();
           const pins = mapLog.group.pins.filter((p) => p.h.click);
-          const at = _smapPlaces().filter(_smapHasPos).map((p) => mapLog.map.latLngToLayerPoint([p.lat, p.lng]));
-          const off = _smapSpread(at, 27), out = [];
-          at.forEach((a, i) => {   // every pin's own marker is given a tap on pin i's middle
-            const seen = _smapPlaces().filter(_smapHasPos)[i].id;
+          const drawn = faces(), out = [];
+          drawn.forEach((f) => {   // every pin's own marker is given a tap on this pin's middle
+            const seen = f.id;
             for (let k = 0; k < pins.length; k += 1) {
-              mapLog.group.pins.filter((p) => p.h.click)[k].h.click({ originalEvent: { x: a.x + off[i].x, y: a.y + off[i].y - 23 } });
+              mapLog.group.pins.filter((p) => p.h.click)[k].h.click({ originalEvent: { x: f.x, y: f.y } });
               if (_smap.selectedId !== seen) out.push([seen, k, _smap.selectedId]);
             }
           });
-          return { wrong: out, pins: pins.length, moved: off.filter((o) => o.x || o.y).length };""")
+          return { wrong: out, pins: pins.length, moved: drawn.filter((f) => f.dx || f.dy).length };""")
         assert r["pins"] >= 6 and r["moved"] >= 2 and r["wrong"] == []
+
+
+class TestLkpStaysVisible:
+    # Screen distance from the middle of a pin to the LKP's dot and its label.
+    GAP = """const box = (f, l, t, r, b) => { const o = at(_rawMapData.lkp);
+          return Math.hypot(Math.max(o.x + l - f.x, 0, f.x - o.x - r), Math.max(o.y + t - f.y, 0, f.y - o.y - b)); };
+        const clear = (half) => faces().map((f) => Math.min(box(f, -6, -6, 6, 6), box(f, -half, 11, half, 33)));"""
+
+    @pytest.mark.parametrize("south,east", [(20, 0), (35, 0), (50, 0), (45, 15), (55, -20), (25, 30)])
+    def test_a_pin_never_covers_the_dot_or_the_label(self, south, east):
+        """A pin stands above its point, so one just south of the LKP lands on it."""
+        r = _page(self.GAP + f"""const d = DATA(); Object.assign(d.staging[1], {{ lat: d.lkp.lat - {south} / 1e5, lng: d.lkp.lng + {east} / 1e5 }});
+          await open({{ data: d }}); return {{ clear: clear(20), faces: faces() }};""")
+        assert min(r["clear"]) >= 15
+        assert all(f["dy"] <= 0 for f in r["faces"])
+
+    def test_a_pin_exactly_on_the_lkp_is_not_moved(self):
+        r = _page("""const d = DATA(); Object.assign(d.staging[1], { lat: d.lkp.lat, lng: d.lkp.lng });
+          await open({ data: d }); return faces().find((f) => f.id === "rec-2");""")
+        assert (r["dx"], r["dy"]) == (0, 0)
+
+    def test_the_line_from_a_moved_pin_goes_behind_the_label(self):
+        r = _page("""await open(); pick("rec-2"); const flag = mapLog.group.pins.find((p) => !p.h.click);
+          return { flag: flag.o.zIndexOffset, taps: flag.o.interactive, top: Math.max(...mapLog.group.pins.filter((p) => p.h.click).map((p) => p.o.zIndexOffset)) };""")
+        assert r["flag"] > r["top"] == 2000 and r["taps"] is False
+
+    def test_the_longer_label_and_the_home_label_are_kept_clear_too(self):
+        r = _page(self.GAP + """const d = DATA(); Object.assign(d.staging[1], { lat: d.lkp.lat - 45 / 1e5, lng: d.lkp.lng + 45 / 1e5 });
+          d.residence = { lat: d.lkp.lat, lng: d.lkp.lng }; await open({ data: d }); const both = Math.min(...clear(45));
+          const h = DATA(); h.residence = { lat: 37.33, lng: -121.88 }; Object.assign(h.staging[1], { lat: 37.33 - 45 / 1e5, lng: -121.88 });
+          _rawMapData = h; _smap.ocr = _smapPairOcr(TEXT, h.staging); _smapRefresh(); _rawMapData = Object.assign({}, h, { lkp: h.residence });
+          const home = Math.min(...clear(20)); return [both, home];""")
+        assert min(r) >= 15
+
+
+class TestFullScreen:
+    def test_the_map_and_the_page_stay_where_they_were(self):
+        r = _page("""await open(); const full = document.getElementById("smap-expand"), f = mapLog.frames, at0 = mapLog.at;
+          window.scrollY = 1142; mapLog.sized = null; full.click(); const big = mapLog.sized; mapLog.sized = null; window.scrollY = 688;   // the page got shorter behind the map
+          full.click(); return { sized: [big, mapLog.sized], frames: mapLog.frames - f, moved: mapLog.at !== at0, y: window.scrollY, label: full.textContent };""")
+        # Without pan: false, Leaflet keeps the middle of the map in the middle.
+        assert r == {"sized": [{"animate": False}] * 2, "frames": 0, "moved": False, "y": 1142, "label": "Full screen"}
+
+    def test_escape_does_the_same(self):
+        assert _page("""await open(); window.scrollY = 900; document.getElementById("smap-expand").click(); window.scrollY = 10;
+          document.on.keydown.forEach((f) => f({ key: "Escape" })); return window.scrollY;""") == 900
+
+    def test_the_page_is_not_moved_when_full_screen_was_never_open(self):
+        assert _page("""await open(); window.scrollY = 300; _smapReset(); return [scrolls, window.scrollY];""") == [[], 300]
 
 
 class TestExtractAgain:
