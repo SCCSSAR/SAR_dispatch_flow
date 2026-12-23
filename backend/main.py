@@ -1347,6 +1347,37 @@ def _format_coordinate_staging_display(lat: float, lng: float, utm_str: str = ""
     return f"{base} — {utm_display}" if utm_display else base
 
 
+def _restore_officer_coordinate(line: str, officer_raw: str) -> tuple[str, str] | None:
+    """Put the officer's written coordinate back into their staging entry.
+
+    Gemini sometimes swaps it for a street address (live 2026-12-23: the LKP's
+    own address, 421 m away) or miscopies a digit. A coordinate is a valid maps
+    query, so it leads the line, unlike a description, which stays in the
+    "(as written: ...)" suffix. Gemini's distance and parking text is dropped
+    because it describes the place Gemini chose.
+
+    Returns (new line, the location Gemini wrote), or None when the officer did
+    not write a coordinate or the entry already carries it (within ~2 m, so a
+    reformatted or UTM-converted pair is left alone).
+    """
+    officer = _parse_coordinate_staging_text(officer_raw)
+    m = re.match(r"^(\d+)\.\s*(.+)$", line)
+    if officer is None or not m:
+        return None
+    rendered_loc = m.group(2).split(" — ")[0].strip()
+    rendered = _parse_coordinate_staging_text(rendered_loc)
+    if (
+        rendered is not None
+        and abs(rendered[0] - officer[0]) < 0.00002
+        and abs(rendered[1] - officer[1]) < 0.00002
+    ):
+        return None
+    return (
+        f"{m.group(1)}. {officer_raw} — Officer-designated staging location.",
+        rendered_loc,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Nominatim geocoder — free OpenStreetMap geocoding, no API key required
 # ---------------------------------------------------------------------------
@@ -5405,6 +5436,17 @@ async def ocr(
                             continue
                         if "Officer-designated staging" not in _l:
                             continue
+                        # A coordinate is the exception to "appended, never
+                        # substituted": it IS navigable, so it goes in front.
+                        _restored = _restore_officer_coordinate(_l, _officer_raw)
+                        if _restored is not None:
+                            kept_lines[_i], _was = _restored
+                            event_log_additions.append(
+                                f"Staging coordinate restored to what the officer wrote: "
+                                f'{_officer_raw} (was changed to "{_was[:100]}")'
+                            )
+                            logger.info("Officer staging coordinate restored")
+                            break
                         _rendered_loc = re.sub(
                             r"^\d+\.\s*", "", _l.split(" — ")[0]
                         ).strip()

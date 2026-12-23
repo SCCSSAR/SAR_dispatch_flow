@@ -13,10 +13,13 @@ import ast
 import dataclasses
 import datetime
 import json
+import logging
 import math
 import re
 import shutil
 import subprocess
+import sys
+import types
 from pathlib import Path
 import pytest
 
@@ -7305,6 +7308,180 @@ class TestOfficerStagingAsWritten:
             "the as-written suffix no longer fires on a DIFFERENCE — inverted, it "
             "would append only when nothing was rewritten"
         )
+
+
+class TestOfficerCoordinateIsRestored:
+    """A coordinate the officer wrote is put back when Gemini replaces it.
+
+    Live 2026-12-23, a made-up test form: the officer's staging was
+    `36.7870  -118.9130` and Gemini rendered the entry as the LKP's street
+    address, 421 m away. #1, its marker and the summary line all followed the
+    address; the coordinate survived only in the "(as written: ...)" suffix.
+    The same form had kept the coordinate the night before.
+
+    The suffix is right for a DESCRIPTION, which no maps app can search. A
+    coordinate is a valid maps query, so it goes back in front. Gemini's
+    distance and parking text go with the address: they describe that place.
+
+    These tests EXECUTE production code lifted out of main.py.
+    """
+
+    RAW = "36.7870  -118.9130"
+    REWRITTEN = (
+        "1. 100 Example Rd, Hume — Officer-designated coordinates near LKP. "
+        "0.00 mi from LKP; parking ~5–10 vehicles; restrooms unlikely. "
+        "— Officer-designated staging location (not among top recommendations "
+        "— dispatcher discretion)."
+    )
+
+    @staticmethod
+    def _namespace():
+        src = (Path(__file__).parent / "main.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        ns: dict = {"re": re, "math": math, "logger": logging.getLogger("test")}
+        wanted = {
+            "_parse_latlng_string", "_parse_utm_string",
+            "_parse_coordinate_staging_text", "_staging_first_word_key",
+            "_format_coordinate_staging_display", "_restore_officer_coordinate",
+        }
+        for node in tree.body:
+            is_const = isinstance(node, ast.Assign) and any(
+                getattr(t, "id", "").startswith(("_LATLNG_STAGING", "_UTM"))
+                for t in node.targets
+            )
+            if is_const or getattr(node, "name", "") in wanted:
+                exec(ast.get_source_segment(src, node), ns)  # noqa: S102 - production source
+        return src, tree, ns
+
+    @classmethod
+    def _pass3(cls, lines, officer_raw):
+        """Run the real PASS 3 `if not _has_officer: ... else: ...` statement."""
+        src, tree, ns = cls._namespace()
+        blocks = [n for n in ast.walk(tree) if isinstance(n, ast.If)
+                  and ast.unparse(n.test) == "not _has_officer"]
+        assert len(blocks) == 1, "PASS 3 officer block not found in main.py"
+        ns.update(
+            kept_lines=list(lines), _officer_raw=officer_raw,
+            event_log_additions=[],
+            _has_officer=any("Officer-designated staging" in l for l in lines),
+        )
+        exec(compile(ast.Module(body=blocks, type_ignores=[]), "main.py", "exec"), ns)  # noqa: S102
+        return ns["kept_lines"], ns["event_log_additions"]
+
+    def test_live_case_coordinate_replaces_the_address(self):
+        lines, log = self._pass3([self.REWRITTEN], self.RAW)
+        assert lines == [f"1. {self.RAW} — Officer-designated staging location."]
+        assert log == [
+            "Staging coordinate restored to what the officer wrote: "
+            f'{self.RAW} (was changed to "100 Example Rd, Hume")'
+        ]
+
+    def test_restored_entry_keeps_its_rank_and_others_are_untouched(self):
+        first = "1. 10 Example St, Hume — Example Store. 0.10 mi from LKP."
+        third = "3. 20 Example St, Hume — Example Cafe. 0.20 mi from LKP."
+        lines, _ = self._pass3(
+            [first, self.REWRITTEN.replace("1. ", "2. ", 1), third], self.RAW)
+        assert lines == [
+            first, f"2. {self.RAW} — Officer-designated staging location.", third]
+
+    @pytest.fixture
+    def fake_utm(self, monkeypatch):
+        """`utm` is not installed on every dev machine. Production imports it
+        inside the parser, so a stand-in keeps the UTM cases from skipping."""
+        monkeypatch.setitem(sys.modules, "utm", types.SimpleNamespace(
+            to_latlon=lambda e, n, zone, letter: (36.7743, -118.9138)))
+
+    def test_comma_form_is_restored(self):
+        raw = "36.7870, -118.9130"
+        lines, log = self._pass3([self.REWRITTEN], raw)
+        assert lines == [f"1. {raw} — Officer-designated staging location."]
+        assert len(log) == 1
+
+    def test_utm_is_restored(self, fake_utm):
+        raw = "11S 329206E 4071540N"
+        lines, log = self._pass3([self.REWRITTEN], raw)
+        assert lines == [f"1. {raw} — Officer-designated staging location."]
+        assert len(log) == 1
+
+    def test_utm_gemini_converted_correctly_is_left_alone(self, fake_utm):
+        line = "1. 36.77430, -118.91380 — Officer-designated staging location."
+        lines, log = self._pass3([line], "11S 329206E 4071540N")
+        assert lines[0].startswith(line)
+        assert log == []
+
+    def test_changed_digits_are_restored(self):
+        """Gemini can also copy the coordinate wrongly. 0.001 degrees is ~110 m."""
+        line = ("1. 36.7880, -118.9130 — Clearing. 0.3 mi from LKP. "
+                "— Officer-designated staging location.")
+        lines, log = self._pass3([line], self.RAW)
+        assert lines == [f"1. {self.RAW} — Officer-designated staging location."]
+        assert len(log) == 1
+
+    def test_changed_longitude_alone_is_restored(self):
+        line = "1. 36.7870, -118.9230 — Officer-designated staging location."
+        lines, _ = self._pass3([line], self.RAW)
+        assert lines == [f"1. {self.RAW} — Officer-designated staging location."]
+
+    @pytest.mark.parametrize("rendered", [
+        "36.7870  -118.9130", "36.787, -118.913", "36.78700, -118.91300"])
+    def test_same_coordinate_is_left_alone(self, rendered):
+        line = f"1. {rendered} — Officer-designated staging location."
+        lines, log = self._pass3([line], self.RAW)
+        assert lines[0].startswith(line)
+        assert log == []
+
+    def test_a_description_still_gets_the_as_written_suffix(self):
+        """#721: words no maps app can search stay behind the address."""
+        line = ("1. 572 Example Mall Drive, Milpitas — Example Mall. "
+                "— Officer-designated staging location.")
+        raw = "Example Mall - Eastside Parking Garage"
+        lines, log = self._pass3([line], raw)
+        assert lines == [f'{line} (as written: "{raw}")']
+        assert log == []
+
+    def test_only_the_officer_entry_is_replaced(self):
+        other = "1. 100 Example Rd, Hume — Example Camp. 0.00 mi from LKP."
+        lines, _ = self._pass3(
+            [other, self.REWRITTEN.replace("1. ", "2. ", 1)], self.RAW)
+        assert lines[0] == other
+
+    @classmethod
+    def _through_pass_b(cls, raw):
+        """Run the restored entry through the real Pass B coordinate branch."""
+        lines, _ = cls._pass3([cls.REWRITTEN], raw)
+        src, tree, ns = cls._namespace()
+        nodes = [n for n in ast.walk(tree) if isinstance(n, ast.If)
+                 and ast.unparse(n.test) == "_coord is not None"]
+        assert len(nodes) == 1, "Pass B coordinate branch not found in main.py"
+        nodes[0].orelse = []  # the geocoder queue, never reached here
+        body = re.sub(r"^\d+\.\s*", "", lines[0])
+        addr_part = body.split(" — ")[0].strip()
+        ns.update(
+            body=body, addr_part=addr_part, n=1, geo=None, is_officer=True,
+            summary=f"Staging Area for Resources: {raw}\n{lines[0]}\n",
+            event_log_additions=[],
+            _coord=ns["_parse_coordinate_staging_text"](addr_part),
+            _staging_geocode_implausible=lambda *a: False,
+        )
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "main.py", "exec"), ns)  # noqa: S102
+        return ns
+
+    @pytest.mark.parametrize("raw,coord,leads_with", [
+        ("36.7870  -118.9130", (36.787, -118.913), "36.78700, -118.91300"),
+        ("36.7870, -118.9130", (36.787, -118.913), "36.7870, -118.9130"),
+        ("11S 329206E 4071540N", (36.7743, -118.9138), "36.77430, -118.91380"),
+    ])
+    def test_pass_b_plots_it_and_phones_get_the_decimal_pair(
+            self, fake_utm, raw, coord, leads_with):
+        ns = self._through_pass_b(raw)
+        assert (ns["found_lat"], ns["found_lng"]) == coord
+        line, entry = ns["summary"].splitlines()
+        # What index.html sends to the maps apps: #1 up to the first em-dash.
+        assert re.match(r"^1\.\s+([^\n—]+)", entry).group(1).strip() == leads_with
+        assert "Officer-designated staging location" in entry
+        # Same first word on both lines, so no "was matched to" note fires.
+        key = ns["_staging_first_word_key"]
+        assert key(line.split(": ", 1)[1]) == key(leads_with)
 
 
 class TestStagingCandidateNameLeads:
