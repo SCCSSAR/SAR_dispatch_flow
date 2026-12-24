@@ -741,9 +741,18 @@ resource "google_cloud_run_v2_service" "dispatch" {
         value = var.everbridge_suppressed_group_ids
       }
 
-      # ESRI_TILES_API_KEY is deliberately absent. This env's esri-tiles-api-key
-      # secret has no version until it gets its own key, and Cloud Run rejects a
-      # revision that mounts an empty secret. The map works without it.
+      # Esri key for the staging map's streets and photo. Without it the map uses
+      # USGS and county pictures. The secret needs a version BEFORE this apply:
+      # Cloud Run rejects a revision that mounts an empty secret.
+      env {
+        name = "ESRI_TILES_API_KEY"
+        value_source {
+          secret_key_ref {
+            secret  = "esri-tiles-api-key"
+            version = "latest"
+          }
+        }
+      }
 
 
       startup_probe {

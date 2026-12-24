@@ -30,10 +30,10 @@ REFERERS: dict[str, list[str]] = {
         "https://dispatch-console-970461953836.us-central1.run.app/",
         "https://dispatch-console-ihgusm4jga-uc.a.run.app/",
     ],
-    # Add its second address when this env gets its own key:
-    #   gcloud run services describe dispatch-console --region us-central1 \
-    #     --format="value(metadata.annotations['run.googleapis.com/urls'])"
-    "sccssar-dev": ["https://dispatch-console-1010784158087.us-central1.run.app/"],
+    "sccssar-dev": [
+        "https://dispatch-console-1010784158087.us-central1.run.app/",
+        "https://dispatch-console-tim6cywuta-uc.a.run.app/",
+    ],
 }
 STRANGER = "https://example.com/"
 INVENTED_KEY = "made-up-key-that-esri-must-refuse"

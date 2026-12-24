@@ -245,15 +245,11 @@ class TestTerraformSecrets:
         assert len(mounted) >= 10, "the env blocks were not read"
         assert mounted <= _terraform_secrets(env, "accessor")
 
-    def test_dev_mounts_the_esri_key_last(self):
+    @pytest.mark.parametrize("env", _TF_ENVS)
+    def test_the_esri_key_is_mounted_last(self, env):
         """Inserting mid-list renames every block after it in the plan."""
-        assert _env_blocks("dev")[-1] == ("ESRI_TILES_API_KEY", "esri-tiles-api-key")
-        assert [name for name, _ in _env_blocks("dev")].count("ESRI_TILES_API_KEY") == 1
-
-    def test_sccssar_dev_does_not_mount_the_esri_key_yet(self):
-        """Its secret is empty until it has its own key, and Cloud Run refuses
-        to start a revision that mounts an empty secret."""
-        assert "ESRI_TILES_API_KEY" not in dict(_env_blocks("sccssar-dev"))
+        assert _env_blocks(env)[-1] == ("ESRI_TILES_API_KEY", "esri-tiles-api-key")
+        assert [name for name, _ in _env_blocks(env)].count("ESRI_TILES_API_KEY") == 1
 
     @pytest.mark.parametrize("env", _TF_ENVS)
     def test_the_esri_grants_wait_for_the_secret(self, env):
