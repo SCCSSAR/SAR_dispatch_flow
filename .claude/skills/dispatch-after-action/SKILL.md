@@ -531,7 +531,7 @@ The token guard matters: with expired gcloud auth, `secrets versions access` pri
   3. Otherwise, search the reviewer's Drive for the event name, then ask whether the dispatcher or the Ops Chief made a Doc separately.
 
   Turbo creates the Doc in the dispatcher's own Drive, so the reviewer's Drive connector may not open it (2026-09-15). If it can't, ask the operator to share it with the reviewer's account, or to paste it. Entries in the Doc carry their writer's own times.
-- **D4H attendance**, for each member's Ocean # (the member `ref`; the member list covers anyone with no attendance row) and for the home-safe check. **Read it at review time**, not from a snapshot saved the night of the callout: dispatchers add rows by hand at close-out, and an early snapshot misses them. `d4h._get_attendance` shows the shipped query.
+- **D4H attendance**, for each member's Ocean # (the member `ref`; the member list covers anyone with no attendance row) and for the home-safe check and each row's start and end (2.6d). **Read it at review time**, not from a snapshot saved the night of the callout: dispatchers add rows by hand at close-out, and an early snapshot misses them. `d4h._get_attendance` shows the shipped query.
 - **Who held which role.** Slack rarely says who was IC, Ops Chief or Plans. Ask the dispatcher.
 - **What never reached the channel.** Ask the Ops Chief (often the dispatcher) for their notes and phone or text logs, and what teams reported in person or by radio. On 2026-11-07 the K9 handler told Ops the dog trailed well to a bus stop; the only trace in Slack was a joke two hours later. A verbal report goes in with the time the Ops Chief gives, or into the gaps when there is none.
 
@@ -563,6 +563,12 @@ List these under the paste block, never as placeholders inside it:
 - **Milestones with no post**, typically the IC briefing and the debrief. Give the nearest posted event as a hint ("assignments issued 18:29").
 - **Incident close time.** The team closes an incident at the **debrief**, not at the last home safe (Bill, 2026-11-08). If D4H `endsAt` still equals `startsAt`, say so and give the debrief time, or flag that it is missing.
 - **Attendance gaps:** anyone on scene in Slack with no D4H attendance row (a delayed responder who never replied in Everbridge never gets one; 2026-11-07), and any K9 on scene with no animal row.
+- **Attendance times.** A search is door to door, in county too: the drive home and overnight stays while deployed count, because Disaster Service Worker (DSW) insurance covers that time (Ops rule, relayed by Bill, 2026-12-24). A row that stops at the find or the debrief leaves the drive home uncovered, so flag it and list the proposed end for each person. Only attendance ends move: an in-county incident still closes at the debrief, and it still starts at the page time, which ISRID reads as "SAR notified". (Training is sign-in to sign-out with no drive time, because DSW covers only the training itself.)
+  - **End:** the person's own home-safe post. The timeline keeps only the last one, so read them all here. For a field responder who never posted, propose 30 minutes after the arrival back at the Sheriff's Office (SO) or after a teammate's home-safe post, and mark it `(assumed)`.
+  - **Start:** the page time in county. For mutual aid, the departure from the SO is close enough.
+  - **Multi-day stay:** split the rows between the two days' incidents with no gap and no double count.
+  - **Stood down or cancelled:** responders keep a one-hour minimum, so a one-hour row is correct.
+  - **Dispatcher rows are different: never flag or raise a short one.** Dispatchers add their own time. Dispatch only means just the time worked, often short and typically starting 30 to 60 minutes before the incident. A dispatcher who was also Ops Chief on the search gets their full search time, so ask which it was.
 
 ## Step 2.7 — Intake feedback for the SO Ops Deck (every real callout)
 
@@ -702,7 +708,7 @@ Assign exactly one disposition. Resist the pull toward filing everything.
 <Step 2.6c lines only, inside a `text` code fence, no commentary. Unfenced, rendered Markdown joins the lines into one paragraph.>
 
 ## D4H event log gaps
-<Step 2.6d: missing milestones, incident close time, attendance gaps.>
+<Step 2.6d: missing milestones, incident close time, attendance gaps and proposed times.>
 
 ## D4H summary (paste-ready)
 <see "The D4H summary section" below>
