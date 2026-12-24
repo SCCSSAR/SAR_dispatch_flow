@@ -1578,7 +1578,9 @@ def _normalize_staging_geocode_query(addr: str, city_context: str | None) -> str
     return enriched
 
 
-async def _geocode_lkp_smart(address: str) -> tuple[float, float, str, str | None] | None:
+async def _geocode_lkp_smart(
+    address: str, *, reject_area: bool = False
+) -> tuple[float, float, str, str | None] | None:
     """LKP geocoder that routes intersections directly to Google Maps.
 
     Why: Nominatim cannot geocode intersections like "5th St & St John St" — it
@@ -1594,6 +1596,10 @@ async def _geocode_lkp_smart(address: str) -> tuple[float, float, str, str | Non
 
     Returns Nominatim-shape 4-tuple (lat, lng, display, resolved_city) for
     compatibility with the existing `geo` consumer, or None on failure.
+
+    `reject_area` returns None when Google answers an intersection with an area
+    instead of a place. Pass B sets it when there is no LKP to measure from,
+    because the 4-tuple below drops the signal (#779).
 
     First surfaced 2026-05-08 personal-dev smoke test of the 2026-05-07 SJSU
     incident (LKP "5th St & St John St" + no Google Maps key on personal-dev).
@@ -1616,7 +1622,10 @@ async def _geocode_lkp_smart(address: str) -> tuple[float, float, str, str | Non
         logger.warning("Google Maps geocoding failed for intersection LKP")
         return None
 
-    gm_lat, gm_lng, gm_display, gm_formatted, _ = gm
+    gm_lat, gm_lng, gm_display, gm_formatted, gm_loctype = gm
+    if reject_area and _staging_answer_is_region(gm_loctype):
+        logger.warning("Google Maps answered an intersection with an area — rejected")
+        return None
     # House-number consistency check — for intersections, neither has a house
     # number so this is trivially True. Kept here defensively in case a future
     # OCR path produces an intersection-with-house-number query.
@@ -2776,6 +2785,35 @@ def _bare_staging_form(entry_text: str) -> str:
     ):
         cut = entry_text.find(". ", cut + 2)
     return (entry_text if cut == -1 else entry_text[:cut]).strip()
+
+
+_BLANK_STAGING_RE = re.compile(
+    r"^[\s\[\]]*(?:not\s+recorded|unknown|n/?a|tbd|none)?[\s\[\]]*$", re.I
+)
+
+
+def _ensure_officer_staging_section(summary: str) -> str:
+    """Add an empty recommendations section when the officer's staging needs one.
+
+    With no LKP or residence to search around (or an LKP that cannot be
+    geocoded) a PDF never gets a staging section from Gemini. PASS 3, which
+    guarantees the officer's entry, only runs inside that section, so the address
+    the officer typed was blanked at the end of /ocr with no warning (2026-12-23).
+
+    Goes ABOVE the range rings: Slack reads the first "1." in the text, and the
+    rings have their own. The closing "---" is required, because every reader of
+    the section in this file looks for it.
+    """
+    if re.search(r"^Staging (?:Area )?Recommendations", summary, re.MULTILINE):
+        return summary
+    officer = re.search(r"^Staging Area for Resources:[^\S\n]*(.+)$", summary, re.MULTILINE)
+    if not officer or _BLANK_STAGING_RE.match(officer.group(1)):
+        return summary
+    section = "Staging Area Recommendations:\n---\n"
+    rings = re.search(r"^LPB Range Ring Analysis", summary, re.MULTILINE)
+    if rings:
+        return summary[:rings.start()] + section + summary[rings.start():]
+    return summary.rstrip("\n") + "\n---\n" + section
 
 
 def _staging_line_dedup_key(body: str) -> str:
@@ -5289,6 +5327,7 @@ async def ocr(
         return body
 
     try:
+        summary = _ensure_officer_staging_section(summary)
         staging_start = summary.find("\nStaging Area Recommendations:\n")
         staging_end   = summary.find("\n---\n", staging_start + 1) if staging_start != -1 else -1
         if staging_start != -1 and staging_end != -1:
@@ -5384,14 +5423,11 @@ async def ocr(
             # "CalTopo Map ID: — Officer-designated staging location", was geocoded
             # against Nominatim AND Google, and Google answered 146 mi away. Three
             # guards caught the consequences; none could catch the cause, because
-            # _BLANK_PAT below correctly reports the captured string is non-blank —
+            # _BLANK_STAGING_RE below correctly reports the captured string is non-blank —
             # it genuinely is.
             _sar_m = re.search(r"^Staging Area for Resources:[^\S\n]*(.+)$", summary, re.MULTILINE)
             _officer_raw = (_sar_m.group(1).strip() if _sar_m else "")
-            _BLANK_PAT = re.compile(
-                r"^[\s\[\]]*(?:not\s+recorded|unknown|n/?a|tbd|none)?[\s\[\]]*$", re.I
-            )
-            if _officer_raw and not _BLANK_PAT.match(_officer_raw):
+            if _officer_raw and not _BLANK_STAGING_RE.match(_officer_raw):
                 _has_officer = any(
                     "Officer-designated staging" in l
                     for l in kept_lines
@@ -6159,7 +6195,7 @@ async def ocr(
         #             Better spelling-correction tolerance; catches officer address typos.
         if pending_geocode:
             nom_results = await asyncio.gather(
-                *[_geocode_lkp_smart(addr) for _, addr, _ in pending_geocode]
+                *[_geocode_lkp_smart(addr, reject_area=not geo) for _, addr, _ in pending_geocode]
             )
 
             # Phase 2: for any entry that Nominatim failed, queue a Google Maps call.
@@ -6304,6 +6340,11 @@ async def ocr(
                     staging_entries[entry_idx]["lng"] = alt_lng
                     logger.info("Staging Pass B Nominatim geocoded")
                     # No event log entry on success — only corrections/failures reach dispatcher.
+                elif gm_tuple and not geo and _staging_answer_is_region(gm_tuple[4]):
+                    # No LKP, so the distance guard above could not run. An area
+                    # ("Command Post" -> "California") is not a place to stage,
+                    # and accepting it would also respell the officer's text.
+                    logger.warning("Staging Pass B Google Maps answered with an area and there is no LKP — rejected")
                 elif gm_tuple:
                     gm_lat, gm_lng, _, gm_formatted, _ = gm_tuple
                     staging_entries[entry_idx]["lat"] = gm_lat
@@ -6363,6 +6404,14 @@ async def ocr(
                 event_log_additions.append(
                     f"WARNING: Officer-specified staging \"{officer_loc}\" could not be geocoded "
                     f"— verify spelling with officer; Command Post marker placed at LKP on map"
+                )
+            elif entry["type"] == "officer" and entry["lat"] is None:
+                # No LKP to fall back on. The text is kept, so the missing marker
+                # is the part the dispatcher would not otherwise notice.
+                officer_loc = re.sub(r"^\d+\.\s*", "", entry["label"].split(" — ")[0]).strip()
+                event_log_additions.append(
+                    f"WARNING: Officer-specified staging \"{officer_loc}\" could not be located "
+                    f"— no staging marker on map; verify with officer or choose it on the staging map"
                 )
 
         # Warn dispatcher if Residence geocoding failed.

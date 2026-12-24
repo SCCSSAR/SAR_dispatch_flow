@@ -707,11 +707,15 @@ def _build_seed_feature(
         # Cosmetic: when staging[0] is a dispatcher override, label the seed feature
         # accordingly. Marker symbol/color stay the same (cp + red) — both dispatcher
         # and default-index-0 use those styling values.
-        seed_desc = (
-            "Dispatcher-specified staging"
-            if s.get("type") == "dispatcher"
-            else "Recommended staging"
-        )
+        # Officer wording matches the marker loop in build_incident_map, which
+        # skips this entry because it is already on the map.
+        if s.get("type") == "dispatcher":
+            seed_desc = "Dispatcher-specified staging"
+        elif s.get("type") == "officer":
+            only = all(e.get("type") == "officer" for e in staging)
+            seed_desc = f"Officer-designated staging ({'only option' if only else 'top recommendation'})"
+        else:
+            seed_desc = "Recommended staging"
         return (
             {
                 "type": "Feature",

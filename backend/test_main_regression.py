@@ -10,6 +10,7 @@ identify the PR/issue that introduced the fix.
 """
 
 import ast
+import asyncio
 import dataclasses
 import datetime
 import json
@@ -6947,10 +6948,10 @@ class TestStagingFieldRegexDoesNotCrossNewline:
         found = re.findall(r'r"(\^Staging Area for Resources:[^"]*)"', src)
         return [lit for lit in found if "(.+)" in lit]
 
-    def test_both_readers_are_pinned(self):
+    def test_every_reader_is_pinned(self):
         lits = self._literals()
-        assert len(lits) == 2, (
-            f"expected exactly 2 readers of the staging field, found {len(lits)}: "
+        assert len(lits) == 3, (
+            f"expected exactly 3 readers of the staging field, found {len(lits)}: "
             f"{lits} — a new one must be newline-safe too, so this pin fails "
             f"deliberately until it is added here"
         )
@@ -7482,6 +7483,238 @@ class TestOfficerCoordinateIsRestored:
         # Same first word on both lines, so no "was matched to" note fires.
         key = ns["_staging_first_word_key"]
         assert key(line.split(": ", 1)[1]) == key(leads_with)
+
+
+class TestOfficerStagingWithoutALocation:
+    """The officer's staging survives when Turbo has no point to search around.
+
+    Found 2026-12-23 with made-up v2 PDFs: no LKP and no residence (the usual
+    mutual aid form) means Gemini is never asked for staging, so the summary had
+    no recommendations section. PASS 3 only runs inside that section, and the
+    line replacement at the end of /ocr then blanked `Staging Area for
+    Resources:`. The address the officer typed vanished with no warning. An LKP
+    that cannot be geocoded takes the same path.
+
+    These tests EXECUTE production statements lifted out of main.py.
+    """
+
+    RAW = "100 Example St, Fresno, CA"
+    RINGS = (
+        "LPB Range Ring Analysis (Robert Koester):\n"
+        "1. Koester Category: Hiker\n2. Statistics\n"
+    )
+
+    @staticmethod
+    def _summary(staging):
+        return (
+            "Initial Incident Summary:\n"
+            "Last Known Position: [not recorded]\n"
+            f"Staging Area for Resources: {staging}\n"
+            "CalTopo Map ID:\n---\n"
+            "Event Log:\n2026-12-23 09:00 - Request received from DRILL\n---\n"
+            "LPB Questionnaire:\nQ1 - No - Familiar with area"
+        )
+
+    @staticmethod
+    def _ocr():
+        src = (Path(__file__).parent / "main.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        ns: dict = {"re": re, "math": math, "logger": logging.getLogger("test"),
+                    "event_log_additions": []}
+        for node in tree.body:
+            names = [getattr(t, "id", "") for t in getattr(node, "targets", [])]
+            wanted = getattr(node, "name", "") in {
+                "_parse_latlng_string", "_parse_utm_string",
+                "_parse_coordinate_staging_text", "_staging_first_word_key",
+                "_format_coordinate_staging_display", "_restore_officer_coordinate",
+                "_staging_line_dedup_key", "_bare_staging_form",
+                "_ensure_officer_staging_section",
+            } or any(n.startswith(("_LATLNG_STAGING", "_UTM", "_OFFICER_OVERRIDE",
+                                   "_DISPATCHER_OVERRIDE", "_BLANK_STAGING"))
+                     for n in names)
+            if wanted:
+                exec(ast.get_source_segment(src, node), ns)  # noqa: S102 - production source
+        ocr = next(n for n in ast.walk(tree)
+                   if isinstance(n, ast.AsyncFunctionDef) and n.name == "ocr")
+        return src, ocr, ns
+
+    @classmethod
+    def _run(cls, summary):
+        """The staging clean-up, then the summary line, exactly as /ocr runs them."""
+        src, ocr, ns = cls._ocr()
+        body = [ast.get_source_segment(src, n) or "" for n in ocr.body]
+        first = next(i for i, t in enumerate(body) if "_PARK_AMENITY = " in t)
+        last = next(i for i, t in enumerate(body) if "staging_start = summary.find" in t)
+        top = next(i for i, t in enumerate(body) if t.startswith("_top_rec_bare = "))
+        done = next(i for i, t in enumerate(body) if t.startswith("if _top_rec_bare:"))
+        assert first < last < top < done
+        ns["summary"] = summary
+        nodes = ocr.body[first:last + 1] + ocr.body[top:done + 1]
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "main.py", "exec"), ns)  # noqa: S102
+        return ns["summary"]
+
+    @staticmethod
+    def _slack_reads(summary):
+        """index.html's stagingRec: the first "1." anywhere, to the em-dash."""
+        m = re.search(r"^1\.\s+([^\n—]+)", summary, re.MULTILINE)
+        return m.group(1).strip() if m else None
+
+    @staticmethod
+    def _line(summary):
+        return re.search(r"^Staging Area for Resources:(.*)$", summary, re.M).group(1).strip()
+
+    @pytest.mark.parametrize("raw", [
+        "100 Example St, Fresno, CA",
+        "Example Lake Youth Camp",          # words, no street number
+        "36.5000, -119.5000",
+        "Cardoza Park, Milpitas",
+    ])
+    def test_typed_staging_reaches_the_line_and_slack(self, raw):
+        out = self._run(self._summary(raw))
+        assert self._line(out) == raw
+        assert self._slack_reads(out) == raw
+        assert out.count("Officer-designated staging location") == 1
+
+    @pytest.mark.parametrize("blank", ["", "[not recorded]", "Not recorded", "N/A", "TBD", "none"])
+    def test_blank_staging_adds_nothing(self, blank):
+        out = self._run(self._summary(blank))
+        assert "Staging Area Recommendations" not in out
+        assert self._slack_reads(out) is None
+        assert self._line(out) == ""
+
+    def test_the_entry_goes_above_the_range_rings(self):
+        """Slack takes the first "1." in the text, and the rings have one."""
+        out = self._run(self._summary(self.RAW) + "\n---\n" + self.RINGS)
+        assert self._slack_reads(out) == self.RAW
+        assert out.endswith("\n---\n" + self.RINGS)
+
+    @pytest.mark.parametrize("heading", [
+        "Staging Area Recommendations:", "Staging Area Recommendations: "])
+    def test_an_existing_section_is_never_doubled(self, heading):
+        text = (self._summary(self.RAW) + f"\n---\n{heading}\n"
+                "1. 10 Example St, Fresno — Example Store. 0.10 mi from LKP.\n---\n" + self.RINGS)
+        _, _, ns = self._ocr()
+        assert ns["_ensure_officer_staging_section"](text) == text
+
+    def test_other_sections_are_untouched(self):
+        before = self._summary(self.RAW)
+        assert self._run(before).startswith(before + "\n---\n")
+
+    def _fallback(self, geo, lat=None):
+        _, ocr, ns = self._ocr()
+        loops = [n for n in ast.walk(ocr) if isinstance(n, ast.For)
+                 and ast.unparse(n.iter) == "staging_entries"
+                 and "Officer-specified staging" in ast.unparse(n)]
+        assert len(loops) == 1, "officer fallback loop not found in main.py"
+        ns.update(geo=geo, staging_entries=[
+            {"lat": lat, "lng": lat, "type": "officer",
+             "label": "1. Camp Nowhere — Officer-designated staging location"},
+            {"lat": None, "lng": None, "type": "alternate", "label": "2. 5 Elm St — Shop"},
+        ])
+        exec(compile(ast.Module(body=loops, type_ignores=[]), "main.py", "exec"), ns)  # noqa: S102
+        return ns["staging_entries"][0], ns["event_log_additions"]
+
+    def test_staging_not_found_and_no_lkp_warns(self):
+        entry, log = self._fallback(None)
+        assert entry["lat"] is None
+        assert len(log) == 1
+        assert log[0].startswith('WARNING: Officer-specified staging "Camp Nowhere"')
+        assert "no staging marker" in log[0] and "at LKP" not in log[0]
+
+    def test_staging_not_found_with_an_lkp_still_uses_the_lkp(self):
+        entry, log = self._fallback((37.0, -121.0, "", ""))
+        assert (entry["lat"], entry["lng"]) == (37.0, -121.0)
+        assert len(log) == 1 and "placed at LKP" in log[0]
+
+    @pytest.mark.parametrize("geo", [None, (37.0, -121.0, "", "")])
+    def test_staging_that_was_found_says_nothing(self, geo):
+        entry, log = self._fallback(geo, lat=36.7)
+        assert entry["lat"] == 36.7 and log == []
+
+    @classmethod
+    def _google_answers(cls, geo, formatted, location_type):
+        """Run the real Pass B result loop with Nominatim silent."""
+        src, ocr, ns = cls._ocr()
+        tree = ast.parse(src)
+        for node in tree.body:
+            if getattr(node, "name", "") in {
+                "_staging_answer_is_region", "_staging_geocode_implausible", "_haversine_m",
+                "_street_correction_note", "_correction_is_plausible_street",
+                "_is_substantive_street_correction", "_apply_street_correction_to_summary",
+            } or any(getattr(t, "id", "") in {
+                "_MAX_STAGING_DIST_M", "_STREET_TYPES", "_HOUSE_NUMBER_PREFIX_RE",
+                "_STREET_ABBREV_EXPAND", "_GOOGLE_APPROXIMATE_LOCATION_TYPE",
+            } for t in getattr(node, "targets", []) + [getattr(node, "target", None)]):
+                exec(ast.get_source_segment(src, node), ns)  # noqa: S102 - production source
+        loops = [n for n in ast.walk(ocr) if isinstance(n, ast.For)
+                 and "zip(pending_geocode, nom_results)" in ast.unparse(n.iter)]
+        assert len(loops) == 1, "Pass B result loop not found in main.py"
+        ns.update(
+            geo=geo, pending_geocode=[(0, "Command Post, CA", True)], nom_results=[None],
+            _gm_passb_by_idx={0: (36.7783, -119.4179, formatted, formatted, location_type)},
+            staging_entries=[{"lat": None, "lng": None, "type": "officer",
+                              "label": "1. Command Post — Officer-designated staging location"}],
+            summary="1. Command Post — Officer-designated staging location\n",
+        )
+        code = compile(ast.Module(body=loops, type_ignores=[]), "main.py", "exec",
+                       flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+        result = eval(code, ns)  # noqa: S307 - production source
+        if result is not None:
+            asyncio.run(result)
+        return ns["staging_entries"][0]["lat"], ns["summary"], ns["event_log_additions"]
+
+    def test_a_whole_state_is_not_a_staging_location(self):
+        """With no LKP the distance guard cannot run, so "Command Post, CA" would
+        be plotted at the middle of California and respelled to "California"."""
+        lat, summary, log = self._google_answers(None, "California, USA", "APPROXIMATE")
+        assert lat is None
+        assert summary == "1. Command Post — Officer-designated staging location\n"
+        assert log == []   # the fallback loop adds the one warning
+
+    def test_a_specific_place_is_accepted_with_no_lkp(self):
+        lat, _, _ = self._google_answers(None, "1 Command Post, Fresno, CA", "ROOFTOP")
+        assert lat == 36.7783
+
+    def test_an_area_near_the_lkp_is_still_accepted(self):
+        """Unchanged: with an LKP, distance decides."""
+        lat, _, _ = self._google_answers((36.78, -119.42, "", ""), "California, USA", "APPROXIMATE")
+        assert lat == 36.7783
+
+    @classmethod
+    def _cross_street_lookup(cls, geo, location_type):
+        """Run the real Pass B lookup for a cross-street entry, which goes to
+        Google by a route that drops location_type (#779)."""
+        src, ocr, ns = cls._ocr()
+        for node in ast.parse(src).body:
+            if getattr(node, "name", "") in {
+                "_geocode_lkp_smart", "_is_intersection_query", "_house_number_consistent",
+                "_staging_answer_is_region",
+            } or any(getattr(t, "id", "") in {
+                "_INTERSECTION_RE", "_GOOGLE_APPROXIMATE_LOCATION_TYPE", "_HOUSE_NUMBER_PREFIX_RE",
+            } for t in getattr(node, "targets", []) + [getattr(node, "target", None)]):
+                exec(ast.get_source_segment(src, node), ns)  # noqa: S102 - production source
+
+        async def google(_address):
+            return (36.7, -119.4, "California, USA", "California, USA", location_type)
+
+        lookups = [n for n in ast.walk(ocr) if isinstance(n, ast.Assign)
+                   and ast.unparse(n.targets[0]) == "nom_results"]
+        assert len(lookups) == 1, "Pass B lookup not found in main.py"
+        ns.update(asyncio=asyncio, geo=geo, _GOOGLE_MAPS_API_KEY="k", _geocode_google_maps=google,
+                  _extract_query_city=lambda _a: None,
+                  pending_geocode=[(0, "Command Post @ Fire Station, CA", True)])
+        code = compile(ast.Module(body=lookups, type_ignores=[]), "main.py", "exec",
+                       flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+        asyncio.run(eval(code, ns))  # noqa: S307 - production source
+        return ns["nom_results"][0]
+
+    def test_a_cross_street_answered_with_an_area_is_rejected_with_no_lkp(self):
+        assert self._cross_street_lookup(None, "APPROXIMATE") is None
+
+    @pytest.mark.parametrize("geo,location_type", [
+        (None, "GEOMETRIC_CENTER"), ((37.0, -121.0, "", ""), "APPROXIMATE")])
+    def test_other_cross_street_answers_are_unchanged(self, geo, location_type):
+        assert self._cross_street_lookup(geo, location_type)[:2] == (36.7, -119.4)
 
 
 class TestStagingCandidateNameLeads:
