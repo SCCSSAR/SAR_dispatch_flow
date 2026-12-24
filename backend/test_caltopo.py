@@ -26,7 +26,11 @@ Bug history pinned by these tests (PR-fix-1, 2026-05-08):
     `(None, None)` and `build_incident_map` raises rather than producing
     a phantom marker.
 """
+import ast
+from pathlib import Path
 from typing import Optional
+
+import pytest
 
 
 # ---------------------------------------------------------------------------
@@ -119,6 +123,38 @@ def _build_seed_feature(
             "staging_0",
         )
     return (None, None)
+
+
+class TestSeedStagingDescription:
+    """The seed marker says who chose the location. EXECUTES caltopo.py.
+
+    With no LKP and no residence, staging #1 IS the seed and the marker loop
+    skips it, so the loop's officer wording has to be repeated here.
+    """
+
+    @staticmethod
+    def _describe(*types):
+        src = (Path(__file__).parent / "caltopo.py").read_text(encoding="utf-8")
+        ns: dict = {"Optional": Optional}
+        for node in ast.parse(src).body:
+            is_const = isinstance(node, ast.Assign) and node.targets[0].id.startswith(
+                ("COLOR_", "SYMBOL_"))
+            if is_const or getattr(node, "name", "") == "_build_seed_feature":
+                exec(ast.get_source_segment(src, node), ns)  # noqa: S102 - production source
+        staging = [{"lat": 36.7, "lng": -119.8, "label": "x", "type": t} for t in types]
+        feature, source = ns["_build_seed_feature"](None, None, staging)
+        assert source == "staging_0"
+        assert feature["properties"]["marker-symbol"] == "cp"
+        return feature["properties"]["description"]
+
+    @pytest.mark.parametrize("types,expected", [
+        (["officer"], "Officer-designated staging (only option)"),
+        (["officer", "alternate"], "Officer-designated staging (top recommendation)"),
+        (["alternate", "officer"], "Recommended staging"),
+        (["dispatcher", "officer"], "Dispatcher-specified staging"),
+    ])
+    def test_matches_who_chose_it(self, types, expected):
+        assert self._describe(*types) == expected
 
 
 # ---------------------------------------------------------------------------
