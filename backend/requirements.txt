@@ -9,7 +9,7 @@ Pillow==13.0.0
 httpx==0.28.1
 pymupdf==1.28.2
 google-api-python-client==2.194.0
-google-auth-httplib2==0.3.0
+google-auth-httplib2==0.4.4
 slack_sdk==3.41.0
 google-cloud-tasks==2.22.0
 google-cloud-secret-manager==2.30.0
