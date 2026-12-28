@@ -3,7 +3,7 @@ starlette==1.11.2
 uvicorn[standard]==0.46.0
 python-multipart==0.0.32
 google-auth==2.57.1
-google-cloud-firestore==2.30.0
+google-cloud-firestore==2.34.3
 google-genai==2.22.0
 Pillow==13.0.0
 httpx==0.28.1
